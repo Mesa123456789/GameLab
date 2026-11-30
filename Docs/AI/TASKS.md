@@ -8,6 +8,23 @@
 
 - งานพัฒนาใช้ [Implementation Only](../../AGENTS.md#workflow--implementation-only) เมษาเป็นผู้ทดสอบ gameplay ตามเกณฑ์ที่อนุมัติ รายการใน backlog ระบุเกณฑ์ของแต่ละ task
 
+## MainCha · การแสดงแขนในมุมบุคคลที่หนึ่ง
+
+**IMPLEMENTED - PENDING MANUAL TEST** · ผู้เล่นเดียว · Codex · `CleaningSystem` ฐาน `5d487155fd3899b1f3a8b777108cc51156b11e94`
+
+- `MainCha1` มี LOD เดียวและสอง material sections คือ `Body` ซึ่งรวมลำตัวกับแขน และ `Eye` ส่วน `Body` เป็น Opaque และไม่มี mask แยกแขน
+- `BP_PlayerFoundation` เพิ่ม `FirstPersonVisualMesh` โดยใช้ skeletal mesh asset เดิม คัดลอกท่าจาก mesh หลักหลังฟิสิกส์ ไม่มี collision, overlap, simulation หรือเงาของตัวคอมโพเนนต์ เมื่อกด V เข้า debug camera จะแสดง mesh หลักเต็มตัวและหยุด tick ของคอมโพเนนต์แสดงผล
+- `ABP_PlayerGrabIK` ส่งสถานะไปยัง `ABP_MainChaFirstPersonView` เฉพาะเมื่อสถานะของมือเปลี่ยน เห็นมือข้างที่เอื้อม จับ หรือลาก และเห็นมือที่ร่วมถูด้วย F ใช้กติกาเดียวกันขณะย่อ เมื่อปล่อย จะซ่อนหลัง IK ลดถึงเกณฑ์เดิม 0.02
+- การซ่อนใช้ scale บน pose สำหรับแสดงผลของ `ABP_MainChaFirstPersonView` เท่านั้น Mesh หลัก, Physics Asset, IK targets, Hand Colliders, grip และ texture เดิมคงค่าเดิม
+
+### ทดสอบการแสดงแขนด้วยตนเอง
+
+1. เปิด `/Game/ScrubbyBoo/Maps/Lvl_Test_Cleaning` ใน Standalone PIE ผู้เล่นเดียว เดินและมองในมุมบุคคลที่หนึ่ง ควรไม่เห็นแขนลอยผ่านกล้อง กดเมาส์ซ้าย/ขวาทีละข้างและพร้อมกัน แล้วดูจังหวะลดแขนตอนปล่อย
+2. จับของด้วยหนึ่งและสองมือ ลากถัง และกด F ทั้งมือว่างและขณะถืออุปกรณ์ ทำซ้ำระหว่างกด Left Ctrl ค้าง ตรวจว่ามือที่ใช้งานยังเห็นและจุดจับคงเดิม
+3. กด V ขณะว่าง จับ และถู ตรวจว่าเห็นตัวเต็มและแขนยังมี floppy physics สลับกลับไปตรวจว่าการซ่อนแขนกลับมาตรงกับสถานะปัจจุบัน
+
+Compile และ Save ผ่านทั้งสาม Blueprint จุดต่อไหล่ของ mesh แสดงผลและจังหวะซ่อนแขนยังรอตรวจในเกม
+
 ## MainCha · ฟิสิกส์แขนและกดค้างเพื่อย่อ
 
 **IMPLEMENTED - PENDING MANUAL TEST** · 30 พฤศจิกายน 2026 · ผู้เล่นเดียว · Codex · `CleaningSystem` ฐาน `401abff331ad4aa346be687d1cf5e6687132a5b9`

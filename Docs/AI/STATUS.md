@@ -10,6 +10,10 @@
 | เมษา | ทดสอบ gameplay | ใช้ `/Game/ScrubbyBoo/Maps/Lvl_Test_Cleaning` |
 | UI | งาน UI ทุกส่วน | พักไว้ |
 
+## MainCha · การแสดงแขนในมุมบุคคลที่หนึ่ง
+
+**IMPLEMENTED - PENDING MANUAL TEST** · Codex · `CleaningSystem` ฐาน `5d48715` · Compile และ Save ผ่าน `BP_PlayerFoundation`, `ABP_PlayerGrabIK` และ `ABP_MainChaFirstPersonView` ผ่าน Unreal MCP พอร์ต 3001 · [วิธีทดสอบ](TASKS.md#maincha--การแสดงแขนในมุมบุคคลที่หนึ่ง)
+
 ## MainCha · ฟิสิกส์แขนและกดค้างเพื่อย่อ · 30 พฤศจิกายน 2026
 
 **IMPLEMENTED - PENDING MANUAL TEST** · Codex · `CleaningSystem` ฐาน `401abff` · `BP_PlayerFoundation` และ `ABP_PlayerGrabIK` Compile และ Save ผ่านบน UE 5.6.1 ผ่าน Unreal MCP พอร์ต 3001 · เปิด `Lvl_Test_Cleaning` สำหรับเมษาทดสอบ
