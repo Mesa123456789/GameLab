@@ -8,6 +8,36 @@
 
 - งานพัฒนาใช้ [Implementation Only](../../AGENTS.md#workflow--implementation-only) เมษาเป็นผู้ทดสอบ gameplay ตามเกณฑ์ที่อนุมัติ รายการใน backlog ระบุเกณฑ์ของแต่ละ task
 
+## ถังขยะลากได้และ HUD แยกหมวด
+
+**IMPLEMENTED - PENDING MANUAL TEST** · 30 พฤศจิกายน 2026 · ผู้เล่นเดียว · Claude Code · worktree `C:/Users/masap/GameLab-Cleaning` · `CleaningSystem` ฐาน `b8d7bee` · Compile ทุก Blueprint ใต้ `/Game/ScrubbyBoo` ผ่านสองรอบติดกัน (14 รายการ, 0 error) และ Save แล้ว
+
+| Asset | การเปลี่ยนแปลง |
+| --- | --- |
+| `/Game/ScrubbyBoo/Blueprints/Cleaning/BP_GarbageBin` (ใหม่) | StaticMeshActor ทรงกระบอก placeholder (50 × 90 cm) จำลองฟิสิกส์ มวล 15 kg, Linear/Angular Damping 1/4, ล็อกการเอียงแกน X/Y (หมุนได้เฉพาะ yaw) · `HandleGrab` (Box, OverlapAllDynamic) + `HandleBar` (ภาพ, ไม่มี collision) + `GripPoint` · `CollectTrigger` (Box) เหนือปากถัง · `BeginDrag`/`EndDrag` ปิด/คืนการชน Pawn ของตัวถังระหว่างลาก · `TryCollectGarbage` เก็บเฉพาะ `BP_Garbage` ที่ไม่ได้อยู่ในมือ ขยะที่ยังถืออยู่เข้าคิว `PendingGarbage` และ timer `CheckPendingGarbage` (0.15 s) ทำงานเฉพาะตอนมีคิว เพื่อเก็บทันทีเมื่อปล่อยในช่องรับโดยไม่ต้องมี overlap ใหม่ |
+| `/Game/ScrubbyBoo/Blueprints/Cleaning/BP_Garbage` | Mobility Movable, Simulate Physics, Generate Overlap Events, BeginPlay ตั้ง profile `PhysicsActor` จึงหยิบด้วยระบบจับเดิมได้ · `IsHeld` (มี attach parent) · dispatcher `OnDirtCompleted` · `CompleteCollection` กันซ้ำด้วย `bCollected` แจ้ง dispatcher ก่อนปิด collision/ซ่อน/Destroy |
+| `/Game/ScrubbyBoo/Blueprints/Player/BP_PlayerFoundation` | `TryOverlapGrab` เช็ก `BP_GarbageBin` ก่อนทางจับเดิม แล้วเรียก `TryStartBinDrag` เมื่อ Hand Collider แตะ `HandleGrab` ของมือที่เหยียดและว่าง · ใช้ `GrabHandleA` (ซ้าย)/`GrabHandleB` (ขวา) `GrabComponentAtLocation` ที่ `GripPoint` · timer `UpdateBinDrag` (`BinDragInterval` 0.033 s) ทำงานเฉพาะตอนลาก ตั้งเป้า X/Y ตาม Hand Collider และ Z ตามความสูง handle ปัจจุบัน ถังจึงไม่ถูกยก · `ReadHandIKTarget` ส่งมือที่ลากไปที่ `GripPoint` · ปล่อยเมาส์ (`SetHandExtended` false) เรียก `StopBinDrag` · ถอด E → `CollectWithHeldBag` |
+| `/Game/ScrubbyBoo/Blueprints/Cleaning/BP_CleaningTaskManager` | นับ `BP_Stain`, `BP_Cobweb`, `BP_Garbage` แยกหมวดครั้งเดียวที่ BeginPlay ตัวแปรต่อหมวด `<Category>TotalCount`, `<Category>RemainingCount`, `<Category>RemainingPercentage` · ผูก `OnDirtCompleted` ของทั้งสามคลาส (ไม่ใช้ `OnDestroyed` แล้ว) · `HandleDirtCompleted(Dirt, Category)` กันนับซ้ำด้วย `CompletedDirt` · `CalcRemainingPercentage` = `float(Remaining) / float(max(Total, 1)) * 100` ให้ 0% เมื่อ Total = 0 · อัปเดต HUD เฉพาะเมื่อค่าเปลี่ยน ไม่มี Tick |
+| `/Game/ScrubbyBoo/UI/WBP_CleaningTask` | หัวข้อ CLEANING TASKS · แถว Stains / Cobwebs / Garbage พร้อมเปอร์เซ็นต์และ ProgressBar · Cleaning Complete ซ่อนจนทุกหมวดเหลือ 0 · `SetTaskProgress(StainPercent, CobwebPercent, GarbagePercent, bComplete)` ใช้ `SetCategoryRow` ร่วมกัน ไม่มี property binding |
+| `/Game/ScrubbyBoo/Maps/Lvl_Test_Cleaning` | ลบ actor `GarbageBag` ออกจากแผนที่ (asset `BP_GarbageBag` ยังอยู่) · วาง `GarbageBin` ที่ (-150, 250) · เพิ่ม `Garbage_4`, `Garbage_5` รวมขยะ 5 ชิ้น · stains, cobwebs, mop, broom และ `CleaningTaskManager` เดิมอยู่ครบ |
+
+- ปุ่ม: WASD เดิน · เมาส์มอง · เมาส์ซ้าย/ขวาค้างเหยียดมือ: แตะด้ามถังเพื่อลาก, แตะขยะหรือเครื่องมือเพื่อจับ · ปล่อยปุ่มเพื่อปล่อย · F ค้างถู · V กล้องดีบัก · ไม่มีปุ่ม E แล้ว
+
+### Checklist ทดสอบด้วยตนเอง
+
+1. เปิด `Lvl_Test_Cleaning` ใน Standalone PIE ตรวจ HUD มุมขวาบน: Stains 100%, Cobwebs 100%, Garbage 100% และไม่มีข้อความ Cleaning Complete
+2. เหยียดมือซ้ายไปที่ด้ามถัง เดินถอยและเลี้ยว ถังต้องไถตามบนพื้น ไม่ลอย ไม่หมุนคว้าง ไม่ดีดกล้องหรือตัวผู้เล่น มือซ้ายอยู่ที่ด้าม ปล่อยเมาส์ซ้ายแล้วถังหยุดอยู่ที่เดิม ทำซ้ำด้วยมือขวา
+3. ลากถังด้วยมือหนึ่งแล้วใช้อีกมือหยิบขยะ ยกขยะเหนือปากถังแล้วปล่อย ขยะหายและ Garbage ลดลง 20% ต่อชิ้น ลองปล่อยขยะนอกถังหรือแค่หยิบแล้ววาง ค่า Garbage ต้องไม่เปลี่ยน
+4. ลองปล่อยม็อบหรือไม้กวาดลงถัง เครื่องมือต้องไม่หาย ทำความสะอาดคราบและหยากไย่ตามเดิม Stains/Cobwebs ลดเฉพาะหมวดตัวเอง เมื่อทั้งสามหมวดเป็น 0% ต้องแสดง Cleaning Complete
+
+### ข้อจำกัดที่ทราบ
+
+- ถังเป็นทรงกระบอก placeholder ปิดฝา ช่องรับอยู่เหนือฝา ขยะที่ปล่อยจะถูกเก็บเมื่อแตะช่องรับเหนือถัง ยังไม่มี mesh ถังจริง
+- ค่าลาก (มวล, damping, ความแข็งของ Physics Handle เดิม) เป็นค่าทดลอง ถังลากด้วยมือเดียว ถ้าจับด้ามด้วยมือที่สองจะไม่ลากซ้ำ
+- ถังไม่ชน Pawn ขณะลาก เพื่อไม่ให้ดันตัวผู้เล่น จึงเดินทะลุถังได้ระหว่างลาก
+- เพิ่มฟังก์ชันใหม่ด้วยพารามิเตอร์ `Actor` แล้ว cast ภายใน เพราะพารามิเตอร์ชนิดคลาส Blueprint หลุดตอน compile ทั้งโฟลเดอร์
+- `BP_GarbageBag` และฟังก์ชัน `CollectWithBag`/`CollectWithHeldBag` ยังอยู่ใน asset แต่ไม่มี input เรียกแล้ว ยังไม่ลบเพราะอาจมีที่อ้างอิงอื่น
+
 ## มือมุมบุคคลที่หนึ่ง, F scrub และ Cleaning Task HUD
 
 **IMPLEMENTED - PENDING MANUAL TEST** · 30 พฤศจิกายน 2026 · ผู้เล่นเดียว · Claude Code · worktree `C:/Users/masap/GameLab-Cleaning` · `CleaningSystem` ฐาน `ef0b61a` · ตอบประเด็น 1–3 ของรีวิว P0 ด้านล่าง

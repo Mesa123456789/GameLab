@@ -1,6 +1,6 @@
 # สถานะงาน AI
 
-อัปเดต 30 พฤศจิกายน 2026 · มือมุมบุคคลที่หนึ่ง, การถูด้วย F และ Cleaning Task HUD บน `CleaningSystem` · **IMPLEMENTED - PENDING MANUAL TEST**
+อัปเดต 30 พฤศจิกายน 2026 · ถังขยะลากได้และ HUD แยกหมวด บน `CleaningSystem` · **IMPLEMENTED - PENDING MANUAL TEST**
 
 | ผู้รับผิดชอบ | งาน | สถานะ |
 | --- | --- | --- |
@@ -9,6 +9,14 @@
 | โชต | การพัฒนา C++ และระบบในความรับผิดชอบของโชต | ขอบเขตเจ้าของเดิม |
 | เมษา | ทดสอบ gameplay | ใช้ `/Game/ScrubbyBoo/Maps/Lvl_Test_Cleaning` |
 | UI | งาน UI ทุกส่วน | พักไว้ |
+
+## ถังขยะลากได้และ HUD แยกหมวด · 30 พฤศจิกายน 2026
+
+**IMPLEMENTED - PENDING MANUAL TEST** · Claude Code · worktree `C:/Users/masap/GameLab-Cleaning` · `CleaningSystem` ฐาน `b8d7bee` · Compile ทุก Blueprint ใต้ `/Game/ScrubbyBoo` ผ่าน (14 รายการ, 0 error) และ Save ผ่าน Unreal MCP port 3001 ไม่รัน PIE
+
+- ถุงขยะและปุ่ม E ถูกถอดจากการเล่น ใช้ `BP_GarbageBin` ลากด้วยมือซ้ายหรือขวาผ่าน Physics Handle เดิม (`GrabHandleA`/`GrabHandleB`) ขยะ `BP_Garbage` หยิบได้ด้วยระบบจับเดิมและเก็บเมื่อปล่อยลงช่องรับของถัง
+- HUD แสดง Stains, Cobwebs, Garbage แยกกัน และแสดง Cleaning Complete เมื่อทั้งสามหมวดเหลือ 0
+- รายละเอียด asset, ปุ่ม, checklist และข้อจำกัดอยู่ใน [TASKS](TASKS.md#ถังขยะลากได้และ-hud-แยกหมวด)
 
 ## มือมุมบุคคลที่หนึ่ง, F scrub และ Cleaning Task HUD · 30 พฤศจิกายน 2026
 
