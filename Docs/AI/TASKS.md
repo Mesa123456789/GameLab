@@ -8,6 +8,45 @@
 
 - งานพัฒนาใช้ [Implementation Only](../../AGENTS.md#workflow--implementation-only) เมษาเป็นผู้ทดสอบ gameplay ตามเกณฑ์ที่อนุมัติ รายการใน backlog ระบุเกณฑ์ของแต่ละ task
 
+## การเหยียดแขนเต็มของ MainCha
+
+**IMPLEMENTED - PENDING MANUAL TEST** · 30 พฤศจิกายน 2026 · ผู้เล่นเดียว · Claude Code · `CleaningSystem` ฐาน `f448ade`
+
+**โครงแขนจริงของ MainCha** (ตำแหน่ง local จาก skeleton, หน่วย cm ก่อนสเกล 1.1): `spine_05` → `clavicle_l` (3.5) → `upperarm_l` (8.5) → `lowerarm_l` (14.32) → `hand_l` (14.34) และฝั่งขวา `clavicle_r` → `upperarm_r` → `lowerarm_r` → `hand_r` ใช้แกน local X ตามแนวกระดูก (ฝั่งขวาเป็น -X) มี twist bone `upperarm_twist_01/02`, `lowerarm_twist_01/02` · ท่าอ้างอิงเป็น T-pose: ไหล่ (`upperarm`) อยู่ราว x ±9, z 88 ใน mesh space และมือ (`ik_hand_l/r`) ราว x ±37.6, z 88–89 · ข้อศอกงอในท่าอ้างอิง 9.5° · ความยาวแขนถึงข้อมือ 28.7 cm (31.6 cm หลังสเกล) · Physics body ของแขนมีเฉพาะ `clavicle_l/r` และ `hand_l/r` (constraint `hand` ↔ `clavicle`) ไม่มี body ของ upperarm/lowerarm
+
+**สาเหตุข้อศอกงอ**
+
+1. `SetGrabArmPhysics` ปิดฟิสิกส์ตั้งแต่ `upperarm` ลงไป ซึ่งใน MainCha คือ body `hand` อย่างเดียว ส่วน body `clavicle` ยังจำลองฟิสิกส์ (blend 1) จึงดึงไหล่/ท่อนแขนไปตามฟิสิกส์ขณะที่มือถูก IK ตรึงไว้ ท่อนแขนที่ไม่มี body เลยดูเหมือนพับที่ข้อศอก
+2. Joint target ของ Two Bone IK เป็นค่าของ Manny (component space 55, -15, 97) อยู่หลังและนอกแนวแขน MainCha
+3. รอบก่อนเปิด stretching 1.3 และวาง Hand Collider ห่างเกินแขนจริง
+
+**การแก้ไข**
+
+| Asset | การเปลี่ยนแปลง |
+| --- | --- |
+| `ABP_PlayerGrabIK` | Two Bone IK `hand_l`/`hand_r` ปิด stretching (`MaxStretchScale` 1.0) ไม่เปลี่ยนสัดส่วน · Joint target component space ซ้าย (22, 0, 60) ขวา (-22, 0, 60) ใต้ไหล่ ข้อศอกจึงงอลงเล็กน้อยเมื่อเป้าอยู่ใกล้ · เรียก `SetGrabArmPhysics` ด้วย `clavicle_l`/`clavicle_r` |
+| `BP_PlayerFoundation` | `SetHandExtended` เรียก `SetGrabArmPhysics` ด้วย `clavicle_l`/`clavicle_r` ทั้งไหล่และมือจึงตาม IK ระหว่างเหยียด · Hand Collider ซ้าย (30.5, -9, -32) ขวา (30.5, 9, -32) จากกล้อง รัศมี 18 ห่างจากไหล่ประมาณ 35.6 cm = ความยาวแขนถึงข้อมือ 31.6 + ฝ่ามือ 4 เป้าจึงเกินข้อมือเล็กน้อย แขนเหยียดตรงตั้งแต่ไหล่ และวัตถุที่จับอยู่ที่ระดับฝ่ามือ |
+
+- **Idle**: alpha IK เป็น 0 body `clavicle` และ `hand` จำลองฟิสิกส์ตามค่า Physical Animation เดิม แขนห้อยแบบ floppy
+- **Reaching**: กดเมาส์ซ้าย/ขวา `SetHandExtended` ปิดฟิสิกส์ของ `clavicle` ลงไปเฉพาะแขนนั้น ABP ตั้ง alpha 1 และ Two Bone IK หมุน `upperarm` จากไหล่ไปหา Hand Collider แขนตรง ลำตัวและหัวยังใช้ฟิสิกส์เดิม · F scrub ขยับ collider แขนจึงส่ายทั้งแขน
+- **Grabbing**: IK เดิมยังชี้ไปที่ collider หรือ `GripPointB` ของเครื่องมือ ถ้าจุดจับใกล้กว่าแขน ข้อศอกงอลงตาม joint target · การ attach/release เดิมไม่เปลี่ยน
+- ปล่อยเมาส์: alpha กลับเป็น 0 และเปิดฟิสิกส์แขนกลับทันที ฟิสิกส์จะพาแขนกลับท่าห้อย
+- เมษาจัด material/texture ใหม่ใน Editor (`Main_Cha/Material/Body`, `Eye` และ `Main_Cha/Texture/Cha_Body`, `Cha_Eye`) และลบ `MI_MainCha_*`, `T_MainCha_BaseColor` เดิม รอบนี้ commit ตามสถานะนั้นโดยไม่แก้
+
+### Checklist ทดสอบด้วยตนเอง
+
+1. กดเมาส์ซ้ายค้าง แขนซ้ายยกจากไหล่และเหยียดไปข้างหน้า ข้อศอกเกือบตรง กดขวาค้างแขนขวาเหมือนกัน กดทั้งสองพร้อมกันได้อิสระ (ก้มมองเล็กน้อยเพื่อเห็นมือ)
+2. ปล่อยปุ่มแล้วแขนกลับห้อยแบบ floppy ลำตัวและหัวยังโยกตามเดิม
+3. จับม็อบ ไม้กวาด ขยะ และด้ามถัง มือต้องอยู่ที่จุดจับ จับเครื่องมือสองมือได้ F ถูได้ ถังลากได้ HUD ทำงาน
+
+### ข้อจำกัดที่ทราบ
+
+- แขน MainCha สั้นเทียบกับระยะตา–ไหล่ (~44 cm) มือที่เหยียดจึงอยู่ต่ำกว่าขอบล่างของจอเมื่อมองตรง ต้องก้มมองจึงเห็น
+- ระยะจับสั้นลง (collider ห่างกล้อง ~30 cm แนวนอน)
+- การกลับสู่ท่าห้อยไม่มี blend เวลา เพราะ alpha IK และการเปิดฟิสิกส์เป็นแบบทันที
+- ไม่มีการหมุน `clavicle` แยก การยกไหล่มาจาก `upperarm` ใน Two Bone IK
+- ค่าตำแหน่งคำนวณจาก skeleton ยังไม่ได้ทดสอบในเกม
+
 ## ตัวละครหลัก MainCha
 
 **IMPLEMENTED - PENDING MANUAL TEST** · 30 พฤศจิกายน 2026 · ผู้เล่นเดียว · Claude Code · worktree `C:/Users/masap/GameLab-Cleaning` · `CleaningSystem` ฐาน `06f74a3` · Compile ทุก Blueprint ใต้ `/Game/ScrubbyBoo` ผ่าน (14 รายการ, 0 error) และ Save แล้ว

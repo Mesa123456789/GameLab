@@ -1,6 +1,6 @@
 # สถานะงาน AI
 
-อัปเดต 30 พฤศจิกายน 2026 · ตัวละครหลัก MainCha แทน Manny บน `CleaningSystem` · **IMPLEMENTED - PENDING MANUAL TEST**
+อัปเดต 30 พฤศจิกายน 2026 · การเหยียดแขนเต็มของ MainCha บน `CleaningSystem` · **IMPLEMENTED - PENDING MANUAL TEST**
 
 | ผู้รับผิดชอบ | งาน | สถานะ |
 | --- | --- | --- |
@@ -9,6 +9,10 @@
 | โชต | การพัฒนา C++ และระบบในความรับผิดชอบของโชต | ขอบเขตเจ้าของเดิม |
 | เมษา | ทดสอบ gameplay | ใช้ `/Game/ScrubbyBoo/Maps/Lvl_Test_Cleaning` |
 | UI | งาน UI ทุกส่วน | พักไว้ |
+
+## การเหยียดแขนเต็มของ MainCha · 30 พฤศจิกายน 2026
+
+**IMPLEMENTED - PENDING MANUAL TEST** · Claude Code · `CleaningSystem` ฐาน `f448ade` · Compile ทุก Blueprint ใต้ `/Game/ScrubbyBoo` ผ่าน (14 รายการ, 0 error) ไม่รัน PIE · รายละเอียดใน [TASKS](TASKS.md#การเหยียดแขนเต็มของ-maincha)
 
 ## ตัวละครหลัก MainCha · 30 พฤศจิกายน 2026
 
