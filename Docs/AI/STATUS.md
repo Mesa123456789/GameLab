@@ -1,6 +1,6 @@
 # สถานะงาน AI
 
-อัปเดต 27 พฤศจิกายน 2026 · การจับและทำความสะอาดแบบผู้เล่นเดียวบน `CleaningSystem` · **IMPLEMENTED - PENDING MANUAL TEST**
+อัปเดต 30 พฤศจิกายน 2026 · มือมุมบุคคลที่หนึ่ง, การถูด้วย F และ Cleaning Task HUD บน `CleaningSystem` · **IMPLEMENTED - PENDING MANUAL TEST**
 
 | ผู้รับผิดชอบ | งาน | สถานะ |
 | --- | --- | --- |
@@ -9,6 +9,23 @@
 | โชต | การพัฒนา C++ และระบบในความรับผิดชอบของโชต | ขอบเขตเจ้าของเดิม |
 | เมษา | ทดสอบ gameplay | ใช้ `/Game/ScrubbyBoo/Maps/Lvl_Test_Cleaning` |
 | UI | งาน UI ทุกส่วน | พักไว้ |
+
+## มือมุมบุคคลที่หนึ่ง, F scrub และ Cleaning Task HUD · 30 พฤศจิกายน 2026
+
+**IMPLEMENTED - PENDING MANUAL TEST** · Claude Code · worktree `C:/Users/masap/GameLab-Cleaning` · `CleaningSystem` ฐาน `ef0b61a` · Compile และ Save ผ่านทุก asset ผ่าน Unreal MCP port 3001 ไม่รัน PIE
+
+- มือ: Manny ตัวหลักแสดงให้เจ้าของเห็นแล้ว ซ่อนเฉพาะ `neck_01` (คอและหัว) ในมุมบุคคลที่หนึ่ง ฟิสิกส์ช่วงบน กล้อง และการเดินเดิมไม่เปลี่ยน ไม่มี mesh แขนแยก
+- F: ขยับมือทั้งสองเป็นวงรีด้วย timer 0.033 วินาทีเฉพาะตอนกดค้าง ไม่ต้องถือของหรือแตะ dirt เครื่องมือที่ถือตามมือไป การทำความสะอาดจริงยังใช้เงื่อนไขเดิมใน `BP_CleaningTool`
+- HUD: `WBP_CleaningTask` มุมขวาบน นับ dirt ครั้งเดียวที่ BeginPlay ผ่าน `BP_CleaningTaskManager` และอัปเดตเมื่อ dirt เสร็จผ่าน dispatcher เท่านั้น
+- รายละเอียด asset, ปุ่ม, checklist และข้อจำกัดอยู่ใน [TASKS](TASKS.md#มือมุมบุคคลที่หนึ่ง-f-scrub-และ-cleaning-task-hud)
+
+## รีวิว P0 ก่อนทำ Lobby และ Main Menu · 30 พฤศจิกายน 2026
+
+**รอ revision ล่าสุดของ Claude** · ตรวจกราฟบน `CleaningSystem` ที่ `ef0b61a43954dbebd27a6c090f79b1851637c02f` ใน `C:/Users/masap/GameLab-Cleaning` ตรงกับ branch บน origin ณ เวลาตรวจ ฐานงานรวมก่อน revision นี้คือ `6a4f7e0` ไม่มี commit ใหม่จากการรีวิว
+
+- ยืนยันว่า Unreal MCP เปิดโปรเจกต์ ScrubbyBooGame จาก worktree ของ Cleaning และเปิด `/Game/ScrubbyBoo/Maps/Lvl_Test_Cleaning` พร้อมกราฟ Player, AnimBP และ Cleaning Tool แล้ว
+- ใน revision ที่ตรวจ มุมบุคคลที่หนึ่งซ่อน Manny ทั้งตัวโดยไม่มี mesh แขนแยก และการขยับมือจาก F อยู่ในรอบของ Cleaning ที่ต้องมีเครื่องมือและ dirt สัมผัส Asset Registry ไม่พบ Cleaning Task Widget Blueprint ในโปรเจกต์
+- รอตำแหน่ง asset ชุดล่าสุดของ Claude เพื่อทำ P0 ต่อ บันทึกเฉพาะผลตรวจครั้งนี้ ไม่มีการแก้ asset หรือ Compile ใหม่ Lobby และ Main Menu รอให้ปิดประเด็น P0 ดูรายละเอียดและวิธีทดสอบใน [TASKS](TASKS.md#รีวิว-p0-ก่อนพัฒนา-lobby-และ-main-menu)
 
 ## การจับและทำความสะอาดแบบผู้เล่นเดียว
 

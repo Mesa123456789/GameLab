@@ -8,6 +8,65 @@
 
 - งานพัฒนาใช้ [Implementation Only](../../AGENTS.md#workflow--implementation-only) เมษาเป็นผู้ทดสอบ gameplay ตามเกณฑ์ที่อนุมัติ รายการใน backlog ระบุเกณฑ์ของแต่ละ task
 
+## มือมุมบุคคลที่หนึ่ง, F scrub และ Cleaning Task HUD
+
+**IMPLEMENTED - PENDING MANUAL TEST** · 30 พฤศจิกายน 2026 · ผู้เล่นเดียว · Claude Code · worktree `C:/Users/masap/GameLab-Cleaning` · `CleaningSystem` ฐาน `ef0b61a` · ตอบประเด็น 1–3 ของรีวิว P0 ด้านล่าง
+
+| Asset | การเปลี่ยนแปลง |
+| --- | --- |
+| `/Game/ScrubbyBoo/Blueprints/Player/BP_PlayerFoundation` | BeginPlay ตั้ง `Owner No See` = false แล้ว `HideBoneByName(FirstPersonHiddenBone = neck_01, PBO_None)` เก็บตำแหน่งพักของ Hand Collider ทั้งสองข้าง · กล้องดีบัก V แสดงหัวกลับ (`UnHideBoneByName`) และซ่อนอีกครั้งเมื่อกลับมุมบุคคลที่หนึ่ง · F Pressed เรียก `SetHeldToolsScrubInput` เดิมแล้วเริ่ม timer `HandScrubStep` (looping) F Released หยุด timer และคืน collider ไปตำแหน่งพัก · `ReadHandIKTarget` ใช้ `bExtended OR bHandScrubActive` ให้ IK ของมือทั้งสองทำงานขณะถู |
+| `/Game/ScrubbyBoo/Blueprints/Cleaning/BP_CleaningTool` | ถอดการสั่นมือ ±3 cm ของเครื่องมือใน `CleaningTick` และการคืนตำแหน่งใน `RestoreScrubAnchor` เพื่อไม่ให้ชนกับการถูของผู้เล่น เงื่อนไขทำความสะอาด (ถือเครื่องมือ, F, `HeadCleanZone` ทับ dirt ตรงชนิด) และ timer 0.1 วินาทีคงเดิม |
+| `/Game/ScrubbyBoo/Blueprints/Cleaning/BP_Stain`, `BP_Cobweb` | เพิ่ม dispatcher `OnDirtCompleted(Dirt)` เรียกครั้งเดียวใน `AddCleaningProgress` เมื่อ `CleaningProgress` ถึง 100 (ฟังก์ชันเดิมออกเมื่อ ≥100 จึงไม่ยิงซ้ำ) opacity เดิมไม่เปลี่ยน |
+| `/Game/ScrubbyBoo/Blueprints/Cleaning/BP_CleaningTaskManager` (ใหม่) | BeginPlay: `GetAllActorsOfClass` หนึ่งครั้งต่อ `BP_Stain`, `BP_Cobweb`, `BP_Garbage` ผูก `OnDirtCompleted` และ `OnDestroyed` (ขยะถูกเก็บด้วยถุง) ตั้ง `TotalDirt`, `RemainingDirt` สร้าง widget · `HandleDirtCompleted` กันนับซ้ำด้วย `CompletedDirt` · `UpdateTaskUI` คำนวณ `RemainingPercentage = (float(RemainingDirt) / float(TotalDirt)) * 100` และให้ 0 เมื่อ `TotalDirt` = 0 ไม่มี Tick |
+| `/Game/ScrubbyBoo/UI/WBP_CleaningTask` (ใหม่) | Border ดำโปร่ง 45% ยึดมุมขวาบน (offset 24 px, 240×104) · CLEANING TASK / Dirt Remaining หรือ Cleaning Complete / เปอร์เซ็นต์ / ProgressBar · `SetTaskProgress(RemainingPercent, bComplete)` ไม่มี property binding |
+| `/Game/ScrubbyBoo/Maps/Lvl_Test_Cleaning` | วาง `CleaningTaskManager` หนึ่งตัว |
+
+- ค่าปรับได้: `ScrubbyBoo|Scrub` → `HandScrubAmplitude` 6 cm, `HandScrubSpeed` 16 rad/s, `HandScrubInterval` 0.033 s และ `ScrubbyBoo|FirstPerson` → `FirstPersonHiddenBone`
+- ปุ่ม: WASD เดิน · เมาส์มอง · เมาส์ซ้าย/ขวาค้างเหยียดและจับ · F ค้างถู (มือขยับเสมอ ทำความสะอาดเฉพาะเครื่องมือถูกชนิดที่แตะ dirt) · E เก็บขยะเมื่อถือถุง · V กล้องดีบัก
+
+### Checklist ทดสอบด้วยตนเอง
+
+1. เปิด `Lvl_Test_Cleaning` ใน Standalone PIE ตรวจว่าไม่เห็นหัว/คอบังกล้อง กดเมาส์ซ้ายและขวาทีละข้างแล้วเห็นมือแต่ละข้างเหยียด จับเครื่องมือแล้วเห็นมืออยู่ที่ด้าม
+2. กด F ค้างขณะมือว่าง ถือเครื่องมือกลางอากาศ และแตะ dirt ถูกชนิด มือทั้งสองต้องขยับทันทีและหยุดคืนท่าเมื่อปล่อย F โดยของในมือยังอยู่ progress เพิ่มเฉพาะกรณีสุดท้าย
+3. ใช้เครื่องมือผิดชนิดหรือถูโดยหัวไม่แตะ dirt แล้วตรวจว่าไม่สะอาด คราบยังจางตาม progress เดิม
+4. HUD มุมขวาบนเริ่ม 100% ลดตามสัดส่วนเมื่อคราบ/หยากไย่ถึง 100 หรือเก็บขยะด้วย E แต่ละชิ้นลดครั้งเดียว เมื่อหมดแสดง 0% และ Cleaning Complete กด V แล้วกลับมาเพื่อตรวจว่าหัวกลับมาในกล้องดีบัก
+
+### ข้อจำกัดที่ทราบ
+
+- แขนที่ไม่เหยียดยังห้อยตามฟิสิกส์จึงอยู่นอกจอ มือเห็นเมื่อเหยียด จับ หรือถู ไหล่/อกอาจเข้าขอบจอเมื่อก้มต่ำหรือ spine โน้มไปข้างหน้า
+- `HideBoneByName` ซ่อนหัวสำหรับทุกกล้องของ mesh นี้ ถ้าทำ multiplayer ต้องเปลี่ยนเป็นวิธีที่เห็นเฉพาะเจ้าของ
+- IK ไม่ยืดกระดูก เป้ามือที่ไกลเกินช่วงแขนจะให้แขนเหยียดสุดแทน
+- แต่ละแผนที่ต้องวาง `BP_CleaningTaskManager` หนึ่งตัว (ไม่ต้องกรอกจำนวน dirt) นับเฉพาะ dirt ที่มีอยู่ตอน BeginPlay และ `OnDestroyed` ของขยะนับทุกการทำลาย ไม่ใช่เฉพาะถุง
+- ตัวแปร `ScrubAnchor`/`ScrubRestLocation` ใน `BP_CleaningTool` ยังอยู่แต่ไม่ขยับ collider แล้ว
+
+## รีวิว P0 ก่อนพัฒนา Lobby และ Main Menu
+
+30 พฤศจิกายน 2026 · ผู้เล่นเดียว · base และ revision ที่อ่านจาก worktree คือ `CleaningSystem` `ef0b61a43954dbebd27a6c090f79b1851637c02f` · WorkPlan V1 หน้า 2 และ 9 และเกณฑ์ P0 ล่าสุดจากเมษา
+
+| ส่วนที่ตรวจ | ผลจากกราฟใน revision นี้ |
+| --- | --- |
+| Player, Controller และ AnimBP | `BP_PlayerFoundation` เชื่อม IA_Move/IA_MouseLook เข้ากับ Character Movement และ Controller กล้องหลักติด Capsule แยกจาก skeletal mesh ส่วนบนใช้ Physical Animation ส่วน AnimBP ใช้ Two Bone IK แยกมือซ้ายและขวา กล้องดีบัก V เปิดการมองเห็น Manny |
+| Grab | เมาส์ซ้ายและขวาใช้ Hand Collider แยกกัน เก็บสถานะวัตถุและฟิสิกส์เดิมต่อมือ มีเส้นทางโอน attachment ไปมือที่ยังจับ ใช้ grip ของอุปกรณ์ และคืน collision/physics เมื่อมือสุดท้ายปล่อย ความง่ายในการจับและอาการสั่นต้องตรวจในเกม |
+| Mop, Broom และ Garbage Bag | `BP_CleaningTool` ตรวจชนิดเป้าหมายและ HeadCleanZone ใช้ timer ตามสถานะถือ, F และ contact ถุงใช้ `CollectGarbage` ผ่าน E ตรวจชนิดและระยะก่อน Destroy Actor |
+| Stain, Cobweb และ Garbage | คราบและหยากไย่สร้าง Dynamic Material Instance ที่ BeginPlay ใช้ progress 0–100 ปรับ opacity ตามค่า และซ่อนพร้อมปิด collision เมื่อเต็ม ฟังก์ชัน progress ออกจากงานที่เต็มแล้ว ขยะถูกทำลายผ่านการใช้ถุง ยังไม่มีเส้นทางแจ้ง UI ให้นับ completion ใน revision นี้ |
+
+**ประเด็นที่ยืนยันบน revision นี้**
+
+1. `BP_PlayerFoundation` ตั้ง `Owner No See` ให้ mesh หลักเมื่อใช้กล้องบุคคลที่หนึ่ง และมี skeletal mesh เพียงตัวเดียว จึงไม่มีแขนที่แสดงต่อเจ้าของผ่านกราฟนี้
+2. F เรียก `SetHeldToolsScrubInput` ส่วนการเลื่อนมือเกิดใน `BP_CleaningTool` ผ่าน `CleaningTick` ที่มีเงื่อนไข dirt contact จึงขยับมือด้วย F ไม่ได้เมื่อมือว่างหรือหัวเครื่องมือไม่สัมผัส dirt ใน revision นี้
+3. Asset Registry พบเฉพาะ Widget Blueprint ของ template ไม่พบ Cleaning Task UI จึงยังตรวจตำแหน่ง, การนับ BeginPlay, 100% → 0%, การกันนับซ้ำ, ระดับที่ไม่มี dirt และการอัปเดตด้วย event จากงานล่าสุดไม่ได้
+
+**สถานะงาน** · รอ path หรือ commit ของ revision ที่มีงานล่าสุดของ Claude ก่อนแก้ Player/Cleaning ไม่มี asset ใหม่หรือแก้ในรอบนี้ MCP รายงาน `BS_UpToDate` สำหรับ Blueprint ทั้ง 11 รายการที่อ่าน ค่านี้เป็นสถานะเดิมของ asset รอบนี้ตรวจกราฟโดยไม่กด Compile และไม่รัน PIE สถานะ `IMPLEMENTED - PENDING MANUAL TEST` ของงานที่บันทึกด้านล่างเป็นของรอบก่อน Lobby และ Main Menu ยังไม่เริ่มตามลำดับ P0 → P1 → P2
+
+**ประสิทธิภาพ** · กราฟที่ตรวจใช้ cleaning timer ตามเงื่อนไข และคราบหนึ่ง actor สร้าง DMI หนึ่งครั้ง AnimBP อัปเดต IK สองมือผ่าน Animation Update ประสิทธิภาพของ UI และผลกระทบของฟิสิกส์ระหว่างเล่นยังรอยืนยัน
+
+### Checklist ทดสอบ P0 ใน revision ล่าสุด
+
+1. เปิด `/Game/ScrubbyBoo/Maps/Lvl_Test_Cleaning` ใน Standalone PIE ผู้เล่นเดียว ใช้ WASD และเมาส์ ตรวจว่ากล้องนิ่งขณะเดินหรือชน เห็นมือทั้งสอง และกด V เห็น Manny ทั้งตัวพร้อมฟิสิกส์ช่วงบน
+2. กดเมาส์ซ้ายและขวาทีละข้างเพื่อจับคนละชิ้น แล้วลองจับชิ้นเดียวด้วยสองมือ ปล่อยมือหลักแล้วเช็กว่าอีกมือยังถืออยู่ ปล่อยมือสุดท้ายแล้วตรวจการคืนฟิสิกส์และการจัดแนว grip ของอุปกรณ์
+3. กด F ค้างขณะมือว่าง ถือเครื่องมือกลางอากาศ และแตะ dirt ถูกชนิด ทั้งสามกรณีให้มือขยับและหยุดเมื่อปล่อย F โดย progress เพิ่มเฉพาะกรณีสุดท้าย ลองหัวเครื่องมือหลุดจาก dirt ใช้ผิดชนิด หรือปล่อยเครื่องมือ แล้วกลับมาถูต่อจากค่าเดิม
+4. กด E เมื่อถือถุงที่ขยะ ตรวจการเก็บโดยตรง ตรวจคราบค่อย ๆ จางและหมดการชนเมื่อเสร็จ ตรวจ Cleaning Task UI มุมขวาบนจาก 100% ลงถึง 0% รวมกรณีกระตุ้นซ้ำและแผนที่ไม่มี dirt
+
 ## การจับและทำความสะอาดแบบกด F
 
 **IMPLEMENTED - PENDING MANUAL TEST** · 27 พฤศจิกายน 2026 · ผู้เล่นเดียว
