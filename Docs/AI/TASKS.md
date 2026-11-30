@@ -8,6 +8,47 @@
 
 - งานพัฒนาใช้ [Implementation Only](../../AGENTS.md#workflow--implementation-only) เมษาเป็นผู้ทดสอบ gameplay ตามเกณฑ์ที่อนุมัติ รายการใน backlog ระบุเกณฑ์ของแต่ละ task
 
+## ตัวละครหลัก MainCha
+
+**IMPLEMENTED - PENDING MANUAL TEST** · 30 พฤศจิกายน 2026 · ผู้เล่นเดียว · Claude Code · worktree `C:/Users/masap/GameLab-Cleaning` · `CleaningSystem` ฐาน `06f74a3` · Compile ทุก Blueprint ใต้ `/Game/ScrubbyBoo` ผ่าน (14 รายการ, 0 error) และ Save แล้ว
+
+**ตรวจพบ**
+
+- path จริงคือ `/Game/ScrubbyBoo/Art/Characters/Main_Cha/` (ไม่ใช่ `/Game/Art/Character/Main_Cha`) · SkeletalMesh `MainCha1`, Skeleton `MainCha_Skeleton`, Physics Asset `MainCha_PhysicsAsset`, Material `Body`, `Eye` · ไฟล์ทั้งหมดยังไม่ถูก save ลงดิสก์ตอนเริ่มงาน
+- Skeleton มี 87 bone ชื่อเดียวกับ UE5 Mannequin (`pelvis`, `spine_01`–`05`, `clavicle`, `upperarm`, `hand`, `neck_01`/`02`, `head`, ik bones) แต่สัดส่วนสั้นกว่า (pelvis 59 cm เทียบ Manny 96 cm, แขนบน+ล่าง 28.7 cm) bounds ที่สเกล 1 สูงประมาณ 161 cm หัวใหญ่แบบ chibi
+- Physics Asset มี 11 body: `pelvis`, `spine_03`, `clavicle_l/r`, `hand_l/r`, `head`, `thigh_l/r`, `foot_l/r` ไม่มี body ของ spine อื่น, upperarm, lowerarm และ neck · `head` มวล 70 kg
+- สาเหตุสเกล/สัดส่วนผิด: mesh ใช้ `ABP_Unarmed` ของ Manny ขณะที่ทุก bone ของ `MainCha_Skeleton` ตั้ง Translation Retargeting = Animation จึงรับระยะ bone ของ Manny ทำให้สัดส่วนบิด และ mesh ยังใช้ transform ของ Manny (Z -88) เท้าจึงจมประมาณ 4 cm
+- สาเหตุหัวหาย: ไม่ใช่วัสดุ (Body/Eye เป็น Opaque ไม่มี opacity) แต่เป็นกราฟ V ที่ Claude เพิ่มเมื่อรอบ F scrub ต่อสลับกัน: เข้ากล้องดีบักแล้ว `HideBoneByName(neck_01)` และกลับมุมบุคคลที่หนึ่งแล้ว `UnHideBoneByName` พร้อม `SetOwnerNoSee(true)`
+- สาเหตุวัสดุผิด: FBX ฝัง texture ไว้หนึ่งไฟล์ ตอน import ถูกแตกเป็น `Desktop/MainCha.fbm/MainCha.fbm` (PNG 1024² แต่ไม่มีนามสกุล) Unreal จึงไม่สร้าง texture และ `Body`/`Eye` ใช้ `DiffuseColorMap` = `/Engine/EngineResources/DefaultTexture` (ลายตารางเทา) · ไม่มี Normal, Roughness, Metallic, AO หรือ Opacity map ใน FBX/ไฟล์ที่พบ (`Desktop/MainCha.fbx`, `Desktop/MainCha.fbm/`, `Downloads/MainCha.blend`)
+
+**แก้ไข**
+
+| Asset | การเปลี่ยนแปลง |
+| --- | --- |
+| `BP_PlayerFoundation` | Mesh = `MainCha1` (ที่เมษาตั้งไว้ใน Editor) สเกล 1.1 (สูง ~177 cm พอดี capsule 176 cm), Location (0, 0, -84) ให้เท้าแตะพื้น, Rotation Yaw -90 · capsule ไม่เปลี่ยน · `FirstPersonCamera` (4, 0, 59) ระดับตา (เดิม 64) · Hand Collider (40, ±18, -24) รัศมี 24 (เดิม 90/±16/-32 รัศมี 40) ให้อยู่ในระยะแขน · V: เข้ามุมบุคคลที่หนึ่ง → `HideBoneByName(neck_01)`, เข้ากล้องดีบัก → `UnHideBoneByName` และ `SetOwnerNoSee` false ทั้งสองทาง · BeginPlay `SetMassOverrideInKg(head, HeadMassKg = 6)` (runtime ไม่แก้ Physics Asset) · joint limit: `spine_03` ใช้ `MaximumForwardSpineBend` เต็มค่า (24°) เพราะเป็น joint เดียวของลำตัว, แขนใช้ `hand_l`/`hand_r` (เดิม upperarm ไม่มี constraint) · `ConfigureUpperBodyDrives` เพิ่ม drive ของ `head` ด้วยค่า neck เดิม |
+| `ABP_PlayerGrabIK` | Two Bone IK ทั้งสองมือ `bAllowStretching` true, `MaxStretchScale` 1.3 เพื่อให้แขนสั้นของตัวละครเอื้อมถึงจุดจับ |
+| `MainCha_Skeleton` | Compatible Skeletons = `SK_Mannequin` (ให้ `ABP_Unarmed` และ `ABP_PlayerGrabIK` เดิมใช้ได้) · Translation Retargeting: root = Animation, pelvis = AnimationScaled, ที่เหลือ = Skeleton |
+| `T_MainCha_BaseColor` (ใหม่) | import จาก PNG ฝังใน FBX · sRGB on, TC_Default, LOD group Character, 1024² |
+| `MI_MainCha_Body`, `MI_MainCha_Eye` (ใหม่) | Instance ของ `Body`/`Eye` เดิม · Body ใช้ `T_MainCha_BaseColor` · Eye ใช้ `DiffuseColorMapWeight` 0 (สีดำจากค่าคงที่เดิม แทนลายตาราง) · กำหนดเป็น slot Body/Eye ของ `MainCha1` (UV channel 0 เดิม) |
+| `MainCha1`, `MainCha_PhysicsAsset`, `Body`, `Eye` | save ครั้งแรกเพื่อ commit · Physics Asset และ material แม่ไม่ถูกแก้ |
+
+- ปุ่มเดิมทั้งหมด: WASD · เมาส์มอง · เมาส์ซ้าย/ขวาเหยียดและจับ · F ถู · V กล้องดีบัก
+
+### Checklist ทดสอบด้วยตนเอง
+
+1. เริ่ม `Lvl_Test_Cleaning` ตรวจว่ามุมบุคคลที่หนึ่งไม่มีหัว/คอบัง กด V เห็นตัวละครครบรวมหัว สีผิวและปากถูกต้อง ตาดำ เท้าแตะพื้น ไม่ลอยหรือจม กด V กลับแล้วตัวยังมองเห็นจากกล้องหลัก (มือ)
+2. เดิน WASD และหมุนกล้อง ตรวจท่าทาง ABP_Unarmed ว่าสัดส่วนไม่บิด หัวโยกเบา ๆ ตามฟิสิกส์และตัวไม่ทรุด
+3. เหยียดมือซ้าย/ขวา จับเครื่องมือ ขยะ และลากถัง ตรวจว่ามือถึงด้ามและจุดจับ F ถูได้ ทำความสะอาดได้ตามเดิม HUD ทำงาน
+
+### ข้อจำกัดที่ทราบ
+
+- ไม่มี Normal, Roughness, Metallic, AO หรือ Opacity map ในไฟล์ต้นทาง ใช้ค่าคงที่จาก material FBX เดิม (Phong → Metal/Roughness) สีตาจริงจาก Blender ไม่ทราบ จึงใช้ดำจากค่าคงที่เดิม
+- `HideBoneByName` ซ่อนหัวในมุมบุคคลที่หนึ่งสำหรับทุกกล้องของ mesh นี้ (ใช้ได้ในผู้เล่นเดียว)
+- แขนของตัวละครสั้น ตำแหน่งมือที่เอื้อมอยู่ต่ำในจอ IK ยืดแขนได้ถึง 1.3 เท่า
+- Physics Asset มี body น้อย (ไม่มีแขนท่อนบน/ล่าง, คอ) แขนจึงห้อยด้วย body ของมือกับไหล่เท่านั้น
+- ค่าสเกล 1.1, ตำแหน่งกล้อง และ Hand Collider คำนวณจาก bounds และ bone ไม่ได้ทดสอบในเกม
+- การรีทาร์เก็ต Manny animation ผ่าน Compatible Skeleton ยังต้องดูในเกมว่าท่าเดินเข้ากับสัดส่วน chibi
+
 ## ถังขยะลากได้และ HUD แยกหมวด
 
 **IMPLEMENTED - PENDING MANUAL TEST** · 30 พฤศจิกายน 2026 · ผู้เล่นเดียว · Claude Code · worktree `C:/Users/masap/GameLab-Cleaning` · `CleaningSystem` ฐาน `b8d7bee` · Compile ทุก Blueprint ใต้ `/Game/ScrubbyBoo` ผ่านสองรอบติดกัน (14 รายการ, 0 error) และ Save แล้ว

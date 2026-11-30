@@ -1,6 +1,6 @@
 # สถานะงาน AI
 
-อัปเดต 30 พฤศจิกายน 2026 · ถังขยะลากได้และ HUD แยกหมวด บน `CleaningSystem` · **IMPLEMENTED - PENDING MANUAL TEST**
+อัปเดต 30 พฤศจิกายน 2026 · ตัวละครหลัก MainCha แทน Manny บน `CleaningSystem` · **IMPLEMENTED - PENDING MANUAL TEST**
 
 | ผู้รับผิดชอบ | งาน | สถานะ |
 | --- | --- | --- |
@@ -9,6 +9,15 @@
 | โชต | การพัฒนา C++ และระบบในความรับผิดชอบของโชต | ขอบเขตเจ้าของเดิม |
 | เมษา | ทดสอบ gameplay | ใช้ `/Game/ScrubbyBoo/Maps/Lvl_Test_Cleaning` |
 | UI | งาน UI ทุกส่วน | พักไว้ |
+
+## ตัวละครหลัก MainCha · 30 พฤศจิกายน 2026
+
+**IMPLEMENTED - PENDING MANUAL TEST** · Claude Code · worktree `C:/Users/masap/GameLab-Cleaning` · `CleaningSystem` ฐาน `06f74a3` · Compile ทุก Blueprint ใต้ `/Game/ScrubbyBoo` ผ่าน (14 รายการ, 0 error) และ Save ผ่าน Unreal MCP port 3001 ไม่รัน PIE
+
+- `BP_PlayerFoundation` ใช้ `/Game/ScrubbyBoo/Art/Characters/Main_Cha/MainCha1` (asset ที่ import ยังไม่เคย save ลงดิสก์ จึง save และ commit รอบนี้) สเกล 1.1, Z -84, Yaw -90 · capsule เดิม (half height 88, radius 34)
+- หัวหาย: กราฟกล้อง V ที่ Claude เพิ่มรอบก่อนต่อสลับกัน (ซ่อนหัวตอนเข้ากล้องดีบัก, แสดงหัวและซ่อนทั้งตัวตอนกลับมุมบุคคลที่หนึ่ง) แก้แล้ว
+- วัสดุ: texture ฝังใน FBX ถูกแตกเป็นไฟล์ `MainCha.fbm` ไม่มีนามสกุล Unreal จึงไม่ได้ import และวัสดุใช้ DefaultTexture
+- รายละเอียดอยู่ใน [TASKS](TASKS.md#ตัวละครหลัก-maincha)
 
 ## ถังขยะลากได้และ HUD แยกหมวด · 30 พฤศจิกายน 2026
 
