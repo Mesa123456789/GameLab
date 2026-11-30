@@ -8,6 +8,52 @@
 
 - งานพัฒนาใช้ [Implementation Only](../../AGENTS.md#workflow--implementation-only) เมษาเป็นผู้ทดสอบ gameplay ตามเกณฑ์ที่อนุมัติ รายการใน backlog ระบุเกณฑ์ของแต่ละ task
 
+## ตัวละครเวอร์ชันใหม่และการเหยียดแขนเฉียงข้าง
+
+**IMPLEMENTED - PENDING MANUAL TEST** · 30 พฤศจิกายน 2026 · ผู้เล่นเดียว · Claude Code · `CleaningSystem` ฐาน `5b9be94`
+
+**ตัวละครที่ใช้** · `/Game/ScrubbyBoo/Art/Characters/MainCha/MainCha1` (SkeletalMesh เดียวในโฟลเดอร์), `MainCha_Skeleton`, `MainCha_PhysicsAsset`, `Material/Body`, `Material/Eye`, `Texture/Cha_Body`, `Texture/Cha_Eye` · `BP_PlayerFoundation` ชี้ mesh นี้แล้ว (เมษาตั้งไว้) · mesh, skeleton และ physics asset ยังไม่ถูก save ตอนเริ่ม จึง save และ commit รอบนี้
+
+**ที่ตรวจพบ**
+
+- Skeleton 87 bone ชื่อและลำดับเหมือนเวอร์ชันก่อน แขน: `spine_05` → `clavicle_l/r` (3.5) → `upperarm_l/r` (8.5) → `lowerarm_l/r` (14.32) → `hand_l/r` (14.34) แกน X ตามกระดูก (ขวาเป็น -X) ไหล่ราว (±9, 0.8, 88) ใน mesh space แขนถึงข้อมือ 28.7 cm (31.5 cm หลังสเกล 1.1)
+- mesh ใหม่สูงประมาณ 153.5 cm ที่สเกล 1 (เดิม 161) ขอบล่างต่ำกว่าจุดกำเนิด 1.7 cm
+- Physics Asset ใหม่ 13 body: `pelvis`, `spine_01`, `spine_03`, `spine_05`, `upperarm_l/r`, `hand_l/r`, `head` (52 kg), `calf_l/r`, `foot_l/r` ไม่มี clavicle, lowerarm, neck, thigh
+- การ import ใหม่รีเซ็ต Compatible Skeletons และ Translation Retargeting ของ skeleton เป็นค่าเริ่มต้น
+- วัสดุ `Body`/`Eye` ใช้ texture `Cha_Body`/`Cha_Eye` ต่อ Base Color แบบ Opaque อยู่แล้ว ไม่มี map อื่นในโฟลเดอร์
+
+**แก้ไข**
+
+| Asset | การเปลี่ยนแปลง |
+| --- | --- |
+| `MainCha_Skeleton` | Compatible Skeletons = `SK_Mannequin` · Retargeting root = Animation, pelvis = AnimationScaled, อื่น = Skeleton |
+| `Cha_Body`, `Cha_Eye` | LOD group = Character (sRGB/TC_Default ถูกต้องอยู่แล้ว) |
+| `BP_PlayerFoundation` | Mesh Z -86 (เดิม -84) สเกล 1.1 Yaw -90 สูง ~169 cm ใน capsule 176 · กล้อง (4, 0, 56) · BeginPlay คำนวณ `ArmReachLength` จากระยะ socket `upperarm_l`→`lowerarm_l`→`hand_l` จริง · ฟังก์ชันใหม่ `UpdateFreeReachTarget(bLeft)` เรียกจาก `ReadHandIKTarget` ทุกครั้งที่ Animation Blueprint อัปเดต (ไม่มี Tick ใหม่): เมื่อแขนเหยียดหรือกด F วาง Hand Collider ที่ `ไหล่จริง (upperarm socket) + ทิศ × ArmReachLength × ReachDistanceMultiplier + scrub offset` ทิศ = `Normalize((Forward·cos(side) + Right·sin(side))·cos(vertical) + Up·sin(vertical))` จากเวกเตอร์ของกล้อง โดย side ซ้าย = −LeftReachSideAngle ขวา = +RightReachSideAngle · F scrub เก็บค่า `HandScrubOffset` (แกนกล้อง) แทนการย้าย collider ตรง · physical animation: drive ของ `spine_01`, joint limit `spine_01/03/05` แบ่ง `MaximumForwardSpineBend` เป็น 3 ส่วน, limit ไหล่กลับไปที่ `upperarm_l/r` |
+| `ABP_PlayerGrabIK` | alpha ของ IK แต่ละแขน interp ด้วย `FInterpTo` (`ReachBlendSpeed` ตอนเหยียด, `ReleaseBlendSpeed` ตอนปล่อย) · เรียก `SetGrabArmPhysics` เฉพาะตอนสถานะเปลี่ยน (`bLeftReaching`/`bRightReaching`) · Two Bone IK ไม่ยืด joint target ใต้ไหล่ (คงจากรอบก่อน) |
+
+**ค่าปรับได้** · Class Defaults → `ScrubbyBoo|Arm Reaching`: `LeftReachSideAngle` 25°, `RightReachSideAngle` 25°, `ReachVerticalOffset` 30° (มุมยกแขนเหนือแนวมองของกล้อง), `ReachDistanceMultiplier` 0.97 (ข้อศอกงอเล็กน้อย ห้ามเกิน 1.0), `ReachBlendSpeed` 12, `ReleaseBlendSpeed` 6
+
+**สถานะแขน**
+
+- **Idle**: alpha IK เข้าใกล้ 0 body `upperarm`/`hand` จำลองฟิสิกส์ แขนห้อยแบบ floppy
+- **Reaching**: กดเมาส์ปิดฟิสิกส์จาก `clavicle` ลงไปเฉพาะแขนนั้น collider ไปอยู่ตามทิศเฉียงจากไหล่จริง Two Bone IK หมุนแขนจากไหล่ แขนเกือบตรง ซ้ายและขวาแยกกันไม่ไขว้
+- **Grabbing**: ของที่จับติดกับ collider ของมือหลักจึงอยู่ที่มือ มือรองตาม `GripPointB` ของเครื่องมือ ลากถังใช้ `GripPoint` ของถังเหมือนเดิม
+- **Release**: เปิดฟิสิกส์แขนกลับ alpha IK ลดลงตาม `ReleaseBlendSpeed`
+
+### Checklist ทดสอบด้วยตนเอง
+
+1. กดเมาส์ซ้ายค้าง แขนซ้ายยกจากไหล่ เหยียดไปหน้าเฉียงซ้าย ข้อศอกเกือบตรง กดขวาค้างเฉียงขวา กดพร้อมกันแขนแยกจากกัน ก้มมองแล้วมือเห็นได้ชัด
+2. มองต่ำและสูงระหว่างเหยียด แขนตามทิศมอง ปล่อยปุ่มแล้วแขนค่อยกลับไปห้อย
+3. จับเครื่องมือ ขยะ และด้ามถัง มือตรงจุดจับ F ถูได้ทั้งตอนว่างและถือ ทำความสะอาด, ถังขยะ และ HUD ทำงานเหมือนเดิม กด V เห็นตัวละครครบ
+
+### ข้อจำกัดที่ทราบ
+
+- แขนยาว 31.5 cm แต่ไหล่อยู่ต่ำกว่าตา ~45 cm มองตรงจึงเห็นมือได้ยาก ต้องก้มมองประมาณ 30° ขึ้นไป หรือเพิ่ม `ReachVerticalOffset`
+- ระยะเอื้อมจริงสั้น (ประมาณ 30 cm จากไหล่)
+- Release ยังเปิดฟิสิกส์ทันทีตอนปล่อย การ blend ของ alpha อาจถูกฟิสิกส์บังบางส่วน
+- `UpdateFreeReachTarget` ทำงานเมื่อ Animation Blueprint อ่านจุดเป้า แขนที่ไม่ได้เหยียดไม่คำนวณ
+- ค่าทั้งหมดยังไม่ได้ทดสอบในเกม
+
 ## การเหยียดแขนเต็มของ MainCha
 
 **IMPLEMENTED - PENDING MANUAL TEST** · 30 พฤศจิกายน 2026 · ผู้เล่นเดียว · Claude Code · `CleaningSystem` ฐาน `f448ade`
