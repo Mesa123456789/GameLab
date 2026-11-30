@@ -10,6 +10,13 @@
 | เมษา | ทดสอบ gameplay | ใช้ `/Game/ScrubbyBoo/Maps/Lvl_Test_Cleaning` |
 | UI | งาน UI ทุกส่วน | พักไว้ |
 
+## MainCha · ฟิสิกส์แขนและกดค้างเพื่อย่อ · 30 พฤศจิกายน 2026
+
+**IMPLEMENTED - PENDING MANUAL TEST** · Codex · `CleaningSystem` ฐาน `401abff` · `BP_PlayerFoundation` และ `ABP_PlayerGrabIK` Compile และ Save ผ่านบน UE 5.6.1 ผ่าน Unreal MCP พอร์ต 3001 · เปิด `Lvl_Test_Cleaning` สำหรับเมษาทดสอบ
+
+- ให้ AnimBP คุมการสลับฟิสิกส์แขนทางเดียว และคืนฟิสิกส์เมื่อ IK alpha ลงถึง 0.02 เพิ่มช่วง Swing2 ของไหล่จาก 62° เป็น 100° ตอนเริ่มเกมเพื่อให้แขนลงจาก T-pose ได้ คงข้อจำกัดแกนอื่นและ Physics Asset เดิม
+- กด Left Ctrl ค้างเพื่อย่อด้วย Character Movement ปรับ Capsule, กล้อง และท่าจริงของ MainCha โดยลด pelvis และใช้ Two Bone IK ของขาทั้งสอง ดูค่าและ checklist ใน [TASKS](TASKS.md#maincha--ฟิสิกส์แขนและกดค้างเพื่อย่อ)
+
 ## ตัวละครเวอร์ชันใหม่และการเหยียดแขนเฉียงข้าง · 30 พฤศจิกายน 2026
 
 **IMPLEMENTED - PENDING MANUAL TEST** · Claude Code · `CleaningSystem` ฐาน `5b9be94` · Compile ทุก Blueprint ใต้ `/Game/ScrubbyBoo` ผ่าน (14 รายการ, 0 error) ไม่รัน PIE · ตัวละครอยู่ที่ `/Game/ScrubbyBoo/Art/Characters/MainCha/` (โฟลเดอร์ `Main_Cha` เดิมถูกลบใน Editor) · รายละเอียดใน [TASKS](TASKS.md#ตัวละครเวอร์ชันใหม่และการเหยียดแขนเฉียงข้าง)

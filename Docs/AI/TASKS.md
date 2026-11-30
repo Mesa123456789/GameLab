@@ -8,6 +8,34 @@
 
 - งานพัฒนาใช้ [Implementation Only](../../AGENTS.md#workflow--implementation-only) เมษาเป็นผู้ทดสอบ gameplay ตามเกณฑ์ที่อนุมัติ รายการใน backlog ระบุเกณฑ์ของแต่ละ task
 
+## MainCha · ฟิสิกส์แขนและกดค้างเพื่อย่อ
+
+**IMPLEMENTED - PENDING MANUAL TEST** · 30 พฤศจิกายน 2026 · ผู้เล่นเดียว · Codex · `CleaningSystem` ฐาน `401abff331ad4aa346be687d1cf5e6687132a5b9`
+
+- WorkPlan V1 หน้า 9 ใช้ฟิสิกส์ตัวและการเอื้อมโดยคงการเดินและเล็งที่ควบคุมได้ การย่อแบบกดค้างและมุมเอื้อมเป็นเกณฑ์รอบนี้จากเมษา
+- เริ่มจาก `401abff` ซึ่งบันทึกการ import MainCha, Player และแผนที่ไว้แล้ว ทั้ง Git และ Unreal Editor ไม่มีการแก้ค้างใน asset ที่ระบุตอนเริ่มรอบนี้
+- ตรวจ dependency ของ `BP_PlayerFoundation`, `ABP_PlayerGrabIK`, `MainCha1`, `Material/Body`, `Material/Eye` และ `Lvl_Test_Cleaning` ในขอบเขตนี้ไม่มีการอ้างถึง `Main_Cha` เดิม ชุด `/Game/ScrubbyBoo/Art/Characters/MainCha/` ใช้ `MainCha1`, `MainCha_Skeleton`, `MainCha_PhysicsAsset` และวัสดุ Body/Eye ที่ชี้ไปยัง texture Cha_Body/Cha_Eye ส่วน animation ยังใช้ความเข้ากันได้กับ `SK_Mannequin` ที่ตั้งไว้ใน skeleton
+
+| ประเด็น | ผลตรวจและการแก้ |
+| --- | --- |
+| แขนติดและคืนฟิสิกส์ | `SetHandExtended` สั่งฟิสิกส์แขนซ้ำกับ AnimBP และคืนฟิสิกส์ระหว่าง IK ยังมีน้ำหนัก ถอดคำสั่งซ้ำออก แล้วให้ AnimBP คืนฟิสิกส์เมื่อมือไม่มี contact และ alpha ลดถึง 0.02 |
+| ข้อไหล่ | MainCha ใช้ไหล่ `upperarm_l/r` มี body ที่ไหล่และมือ ข้อแขนใน Physics Asset ต่อจากไหล่ไปมือโดยไม่มี body ที่ข้อศอก ท่าอ้างอิงใกล้ T-pose และค่า runtime เดิมจำกัดการห้อยที่ 62° ปรับเฉพาะ Swing2 ของไหล่เป็น 100° ที่ BeginPlay คง Swing1 62°, twist 35° และ constraint มือ–ไหล่ ไม่มีการแก้ Physics Asset หรือปิดคู่ collision เพราะยังไม่มีผลทดสอบที่ชี้ว่าคู่ใดชนค้าง |
+| เอื้อมเฉียง | ใช้ไหล่จริงและความยาวแขนเดิม ขยับ Hand Collider ไปเป้าที่คำนวณได้ก่อนเปิด overlap ยังคง grip หลัก/รองและเส้นทางลากถัง กล้องบุคคลที่หนึ่งติด Capsule ที่ (-8, 0, 44) เพื่อให้มือเข้ากรอบขึ้น มุมยกแขนขณะยืน 42° blend ไป 0° ตอนย่อเพื่อก้มเอื้อมตามกล้อง |
+| ย่อ | Left Ctrl เรียก Crouch/UnCrouch ระบบเช็กพื้นที่เหนือ Capsule ก่อนยืน ใช้สถานะจาก Character Movement ใน AnimBP ลด pelvis 34 หน่วยใน mesh space แล้วให้ Two Bone IK งอขาโดยอิง `ik_foot_l/r` กล้องลดตาม Capsule และ interpolate offset เพิ่มตามท่า ไม่มี Event Tick ใหม่ |
+
+**ค่าปรับได้** · `BP_PlayerFoundation` → Class Defaults → `ScrubbyBoo|Arm Reaching`: `LeftReachSideAngle` 25°, `RightReachSideAngle` 25°, `ReachVerticalOffset` 42°, `ReachDistanceMultiplier` 0.97, `ReachBlendSpeed` 12, `ReleaseBlendSpeed` 6 · `ScrubbyBoo|Crouch`: `CrouchCameraOffset` -8 cm, `CrouchTransitionSpeed` 10 · Character Movement: `CrouchedHalfHeight` 52 cm (ยืน 88, รัศมี 34), `MaxWalkSpeedCrouched` 360 cm/s (ยืน 600)
+
+**Asset ที่แก้** · `/Game/ScrubbyBoo/Blueprints/Player/BP_PlayerFoundation` และ `/Game/ScrubbyBoo/Blueprints/Player/ABP_PlayerGrabIK` · Compile และ Save ผ่านทั้งสองรายการ · แผนที่ `/Game/ScrubbyBoo/Maps/Lvl_Test_Cleaning` เปิดอยู่และไม่มีการแก้แผนที่ในรอบนี้ · ไม่มี PIE หรือภาพ viewport
+
+### ทดสอบ MainCha ด้วยตนเอง
+
+1. เข้า Standalone PIE ผู้เล่นเดียวใน `Lvl_Test_Cleaning` เดินด้วย WASD มองด้วยเมาส์ และกด V ตรวจสเกล เท้า วัสดุ หัวและลำตัว
+2. กดเมาส์ซ้าย/ขวาทีละข้างและพร้อมกัน ตรวจว่าแขนเฉียงออกจากตัว ข้อศอกเกือบตรง มือเข้ากรอบและไม่ติดหัวหรือไหล่ ปล่อยแล้วตรวจว่าแขนห้อยกลับโดยไม่กระตุก
+3. กด Left Ctrl ค้าง เดินและก้มจับขยะ ลองปล่อย Ctrl ใต้เพดานเตี้ยแล้วเดินออก ตรวจว่าแคปซูลยืนเมื่อมีที่ว่าง และลองย่อขณะถืออุปกรณ์หรือจับด้ามถัง
+4. จับเครื่องมือสองมือแล้วปล่อยทีละข้าง ทดลอง F กับม็อบและไม้กวาด ลากถัง เก็บขยะ และดูว่า HUD อัปเดตในหมวดเดิม
+
+**ยังต้องยืนยันในเกม** · ระยะมือถึงขยะที่เตี้ยมาก การวางเท้าในท่าย่อ มุมมองมือที่อัตราส่วนจอต่างกัน และการชนตัวเองของแขน/หัวขณะคืนฟิสิกส์
+
 ## ตัวละครเวอร์ชันใหม่และการเหยียดแขนเฉียงข้าง
 
 **IMPLEMENTED - PENDING MANUAL TEST** · 30 พฤศจิกายน 2026 · ผู้เล่นเดียว · Claude Code · `CleaningSystem` ฐาน `5b9be94`
