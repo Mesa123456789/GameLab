@@ -1,0 +1,503 @@
+// Copyright Epic Games, Inc. All Rights Reserved.
+
+#include "Systems/AI/ScrubbyGhostCharacter.h"
+
+#include "Components/CapsuleComponent.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Engine/Engine.h"
+#include "Engine/World.h"
+#include "GameFramework/CharacterMovementComponent.h"
+#include "Kismet/GameplayStatics.h"
+#include "Net/UnrealNetwork.h"
+#include "Perception/AISense_Hearing.h"
+#include "Systems/AI/GazeDetectionComponent.h"
+#include "Systems/AI/ScrubbyGhostAIController.h"
+
+AScrubbyGhostCharacter::AScrubbyGhostCharacter()
+{
+	PrimaryActorTick.bCanEverTick = false;
+	bReplicates = true;
+	SetReplicateMovement(true);
+
+	AutoPossessAI = EAutoPossessAI::PlacedInWorldOrSpawned;
+	AIControllerClass = AScrubbyGhostAIController::StaticClass();
+
+	bUseControllerRotationYaw = false;
+	if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
+	{
+		MoveComp->bOrientRotationToMovement = true;
+		MoveComp->RotationRate = FRotator(0.0, 420.0, 0.0);
+		MoveComp->MaxWalkSpeed = 220.0f;
+	}
+}
+
+void AScrubbyGhostCharacter::BeginPlay()
+{
+	Super::BeginPlay();
+
+	if (HasAuthority())
+	{
+		if (bStartDisabled)
+		{
+			CurrentGhostState = EScrubbyGhostState::Disabled;
+			CachedPreviousState = EScrubbyGhostState::Disabled;
+			OnRep_GhostState();
+
+			if (InitialAppearDelay > 0.0f)
+			{
+				if (UWorld* World = GetWorld())
+				{
+					World->GetTimerManager().SetTimer(
+						DisableAutoAppearTimerHandle,
+						this,
+						&AScrubbyGhostCharacter::AppearGhost,
+						InitialAppearDelay,
+						false);
+				}
+			}
+		}
+		else
+		{
+			ApplyMovementSpeedForState(CurrentGhostState);
+		}
+	}
+	else if (CurrentGhostState == EScrubbyGhostState::Disabled)
+	{
+		ApplyDisabledStateVisuals(true);
+	}
+}
+
+void AScrubbyGhostCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	if (UWorld* World = GetWorld())
+	{
+		World->GetTimerManager().ClearTimer(DisableAutoAppearTimerHandle);
+	}
+
+	Super::EndPlay(EndPlayReason);
+}
+
+void AScrubbyGhostCharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
+{
+	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
+
+	DOREPLIFETIME(AScrubbyGhostCharacter, CurrentGhostState);
+	DOREPLIFETIME(AScrubbyGhostCharacter, CurrentAttackPhase);
+	DOREPLIFETIME(AScrubbyGhostCharacter, CurrentTarget);
+}
+
+void AScrubbyGhostCharacter::SetGhostState(EScrubbyGhostState NewState)
+{
+	if (!HasAuthority() || CurrentGhostState == NewState)
+	{
+		return;
+	}
+
+	CurrentGhostState = NewState;
+	ApplyMovementSpeedForState(NewState);
+
+	// Listen server does not automatically invoke OnRep_ on local property changes.
+	OnRep_GhostState();
+}
+
+void AScrubbyGhostCharacter::SetAttackPhase(EScrubbyGhostAttackPhase NewPhase)
+{
+	if (!HasAuthority() || CurrentAttackPhase == NewPhase)
+	{
+		return;
+	}
+
+	CurrentAttackPhase = NewPhase;
+	OnRep_AttackPhase();
+}
+
+void AScrubbyGhostCharacter::SetCurrentTarget(AActor* NewTarget)
+{
+	if (!HasAuthority())
+	{
+		return;
+	}
+
+	CurrentTarget = NewTarget;
+}
+
+void AScrubbyGhostCharacter::AppearGhost()
+{
+	if (!HasAuthority())
+	{
+		return;
+	}
+
+	if (UWorld* World = GetWorld())
+	{
+		World->GetTimerManager().ClearTimer(DisableAutoAppearTimerHandle);
+	}
+
+	if (CurrentGhostState == EScrubbyGhostState::Disabled)
+	{
+		SetAttackPhase(EScrubbyGhostAttackPhase::None);
+		SetGhostState(EScrubbyGhostState::Appear);
+	}
+}
+
+void AScrubbyGhostCharacter::DisableGhost(float OverrideDuration)
+{
+	if (!HasAuthority())
+	{
+		return;
+	}
+
+	const float DefaultDur = GhostConfig ? GhostConfig->DefaultDisableDuration : 20.0f;
+	const float EffectiveDuration = (OverrideDuration >= 0.0f) ? OverrideDuration : DefaultDur;
+
+	if (UWorld* World = GetWorld())
+	{
+		World->GetTimerManager().ClearTimer(DisableAutoAppearTimerHandle);
+		if (EffectiveDuration > 0.0f)
+		{
+			World->GetTimerManager().SetTimer(
+				DisableAutoAppearTimerHandle,
+				this,
+				&AScrubbyGhostCharacter::AppearGhost,
+				EffectiveDuration,
+				false);
+		}
+	}
+
+	const bool bResetJumpScare = GhostConfig ? GhostConfig->bResetJumpScareOnDisable : true;
+	if (bResetJumpScare)
+	{
+		JumpScaredTargets.Empty();
+	}
+
+	SetCurrentTarget(nullptr);
+	SetAttackPhase(EScrubbyGhostAttackPhase::None);
+	SetGhostState(EScrubbyGhostState::Disabled);
+	Multicast_OnGhostDisabled(EffectiveDuration);
+}
+
+bool AScrubbyGhostCharacter::StunGhost(float OverrideDuration)
+{
+	if (!HasAuthority() || CurrentGhostState == EScrubbyGhostState::Disabled)
+	{
+		return false;
+	}
+
+	if (CurrentGhostState == EScrubbyGhostState::Attack)
+	{
+		const bool bAllowWarning = GhostConfig ? GhostConfig->bCanStunDuringWarning : true;
+		const bool bAllowHit = GhostConfig ? GhostConfig->bCanStunDuringHit : false;
+		const bool bAllowRecovery = GhostConfig ? GhostConfig->bCanStunDuringRecovery : true;
+
+		if ((CurrentAttackPhase == EScrubbyGhostAttackPhase::Warning && !bAllowWarning) ||
+			(CurrentAttackPhase == EScrubbyGhostAttackPhase::Hit && !bAllowHit) ||
+			(CurrentAttackPhase == EScrubbyGhostAttackPhase::Recovery && !bAllowRecovery))
+		{
+			return false;
+		}
+	}
+
+	const float DefaultStun = GhostConfig ? GhostConfig->StunDuration : 0.8f;
+	const float EffectiveDuration = (OverrideDuration >= 0.0f) ? OverrideDuration : DefaultStun;
+	if (EffectiveDuration <= 0.0f)
+	{
+		return false;
+	}
+
+	if (const UWorld* World = GetWorld())
+	{
+		StunEndTime = World->GetTimeSeconds() + EffectiveDuration;
+	}
+
+	SetAttackPhase(EScrubbyGhostAttackPhase::None);
+	SetGhostState(EScrubbyGhostState::Stunned);
+	Multicast_OnGhostStunned(EffectiveDuration);
+	return true;
+}
+
+bool AScrubbyGhostCharacter::CanJumpScareTarget(AActor* TargetPlayer) const
+{
+	if (!IsValid(TargetPlayer))
+	{
+		return false;
+	}
+
+	const EScrubbyJumpScareMode Mode = GhostConfig ? GhostConfig->JumpScareMode : EScrubbyJumpScareMode::OncePerPlayer;
+	if (Mode == EScrubbyJumpScareMode::Disabled)
+	{
+		return false;
+	}
+
+	const double* LastScareTime = JumpScaredTargets.Find(TargetPlayer);
+	if (!LastScareTime)
+	{
+		return true;
+	}
+
+	if (Mode == EScrubbyJumpScareMode::OncePerPlayer)
+	{
+		return false;
+	}
+
+	const float Cooldown = GhostConfig ? GhostConfig->JumpScareCooldownDuration : 45.0f;
+	const double CurrentTime = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+	return (CurrentTime - *LastScareTime) >= Cooldown;
+}
+
+bool AScrubbyGhostCharacter::TryTriggerJumpScare(AActor* TargetPlayer)
+{
+	if (!HasAuthority() || !CanJumpScareTarget(TargetPlayer))
+	{
+		return false;
+	}
+
+	const double CurrentTime = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+	JumpScaredTargets.Add(TargetPlayer, CurrentTime);
+
+	const float ScareDamage = GhostConfig ? GhostConfig->JumpScareDamage : 0.0f;
+	if (ScareDamage > 0.0f)
+	{
+		UGameplayStatics::ApplyDamage(
+			TargetPlayer,
+			ScareDamage,
+			GetController(),
+			this,
+			nullptr);
+	}
+
+	Multicast_OnJumpScare(TargetPlayer);
+	return true;
+}
+
+float AScrubbyGhostCharacter::ApplyAttackHitToTarget(AActor* TargetPlayer)
+{
+	if (!HasAuthority() || !IsValid(TargetPlayer))
+	{
+		return 0.0f;
+	}
+
+	const float Reach = GetAttackRange() * 1.25f;
+	if (FVector::DistSquared(GetActorLocation(), TargetPlayer->GetActorLocation()) > FMath::Square(Reach))
+	{
+		return 0.0f;
+	}
+
+	const float Damage = GhostConfig ? GhostConfig->AttackDamage : 35.0f;
+	float AppliedDamage = 0.0f;
+	if (Damage > 0.0f)
+	{
+		AppliedDamage = UGameplayStatics::ApplyDamage(
+			TargetPlayer,
+			Damage,
+			GetController(),
+			this,
+			nullptr);
+	}
+
+	OnGhostAttackHit.Broadcast(TargetPlayer, AppliedDamage);
+	BP_OnDealAttackHit(TargetPlayer, AppliedDamage);
+	return AppliedDamage;
+}
+
+void AScrubbyGhostCharacter::StartAttackCooldown()
+{
+	if (!HasAuthority())
+	{
+		return;
+	}
+
+	const float Cooldown = GhostConfig ? GhostConfig->AttackCooldownDuration : 7.0f;
+	const double CurrentTime = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+	AttackCooldownEndTime = CurrentTime + Cooldown;
+}
+
+bool AScrubbyGhostCharacter::IsAttackCooldownReady() const
+{
+	const double CurrentTime = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+	return CurrentTime >= AttackCooldownEndTime;
+}
+
+bool AScrubbyGhostCharacter::ShouldFreezeCurrentState() const
+{
+	if (!bIsFrozenByGaze)
+	{
+		return false;
+	}
+
+	if (CurrentGhostState == EScrubbyGhostState::Disabled || CurrentGhostState == EScrubbyGhostState::Stunned)
+	{
+		return false;
+	}
+
+	if (CurrentGhostState == EScrubbyGhostState::Attack || CurrentGhostState == EScrubbyGhostState::JumpScare)
+	{
+		if (const UGazeDetectionComponent* GazeComp = FindComponentByClass<UGazeDetectionComponent>())
+		{
+			return GazeComp->ShouldFreezeDuringAttack();
+		}
+	}
+
+	return true;
+}
+
+void AScrubbyGhostCharacter::HandleGazeFreezeChanged(bool bNowWatched)
+{
+	bIsFrozenByGaze = bNowWatched;
+	RefreshGazeFreezeVisuals();
+}
+
+void AScrubbyGhostCharacter::OnRep_GhostState()
+{
+	const EScrubbyGhostState OldState = CachedPreviousState;
+	CachedPreviousState = CurrentGhostState;
+
+	ApplyDisabledStateVisuals(CurrentGhostState == EScrubbyGhostState::Disabled);
+	ApplyMovementSpeedForState(CurrentGhostState);
+	RefreshGazeFreezeVisuals();
+
+	OnGhostStateChanged.Broadcast(CurrentGhostState, OldState);
+	BP_OnGhostStateChanged(CurrentGhostState, OldState);
+}
+
+void AScrubbyGhostCharacter::OnRep_AttackPhase()
+{
+	OnGhostAttackPhaseChanged.Broadcast(CurrentAttackPhase);
+	BP_OnAttackPhaseChanged(CurrentAttackPhase);
+}
+
+void AScrubbyGhostCharacter::Multicast_OnJumpScare_Implementation(AActor* TargetPlayer)
+{
+	OnGhostJumpScare.Broadcast(TargetPlayer);
+	BP_OnJumpScare(TargetPlayer);
+}
+
+void AScrubbyGhostCharacter::Multicast_OnGhostStunned_Implementation(float Duration)
+{
+	BP_OnGhostStunned(Duration);
+}
+
+void AScrubbyGhostCharacter::Multicast_OnGhostDisabled_Implementation(float Duration)
+{
+	BP_OnGhostDisabled(Duration);
+}
+
+void AScrubbyGhostCharacter::ApplyDisabledStateVisuals(bool bDisabled)
+{
+	SetActorHiddenInGame(bDisabled);
+	SetActorEnableCollision(!bDisabled);
+
+	if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
+	{
+		if (bDisabled)
+		{
+			MoveComp->StopMovementImmediately();
+			MoveComp->DisableMovement();
+		}
+		else if (MoveComp->MovementMode == MOVE_None)
+		{
+			MoveComp->SetMovementMode(MOVE_Walking);
+		}
+	}
+}
+
+void AScrubbyGhostCharacter::ApplyMovementSpeedForState(EScrubbyGhostState InState)
+{
+	UCharacterMovementComponent* MoveComp = GetCharacterMovement();
+	if (!MoveComp)
+	{
+		return;
+	}
+
+	const bool bFocusTarget = (InState == EScrubbyGhostState::Chasing ||
+		InState == EScrubbyGhostState::JumpScare ||
+		InState == EScrubbyGhostState::Attack);
+
+	MoveComp->bOrientRotationToMovement = !bFocusTarget;
+	MoveComp->bUseControllerDesiredRotation = bFocusTarget;
+
+	switch (InState)
+	{
+	case EScrubbyGhostState::Chasing:
+		MoveComp->MaxWalkSpeed = GetChaseSpeed();
+		break;
+	case EScrubbyGhostState::Roaming:
+	default:
+		MoveComp->MaxWalkSpeed = GetRoamSpeed();
+		break;
+	}
+}
+
+void AScrubbyGhostCharacter::RefreshGazeFreezeVisuals()
+{
+	const bool bShouldFreeze = ShouldFreezeCurrentState();
+	if (USkeletalMeshComponent* MeshComp = GetMesh())
+	{
+		MeshComp->bPauseAnims = bShouldFreeze;
+	}
+
+	if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
+	{
+		if (bShouldFreeze)
+		{
+			MoveComp->StopMovementImmediately();
+		}
+	}
+
+	if (bCachedGazeFreezeApplied != bShouldFreeze)
+	{
+		bCachedGazeFreezeApplied = bShouldFreeze;
+		OnGhostFreezeChanged.Broadcast(bShouldFreeze);
+		BP_OnGazeFreezeChanged(bShouldFreeze);
+	}
+}
+
+float AScrubbyGhostCharacter::GetAppearDuration() const { return GhostConfig ? GhostConfig->AppearDuration : 1.5f; }
+float AScrubbyGhostCharacter::GetIdleMinDuration() const { return GhostConfig ? GhostConfig->IdleMinDuration : 1.5f; }
+float AScrubbyGhostCharacter::GetIdleMaxDuration() const { return GhostConfig ? FMath::Max(GhostConfig->IdleMaxDuration, GhostConfig->IdleMinDuration) : 3.5f; }
+float AScrubbyGhostCharacter::GetRoamSpeed() const { return GhostConfig ? GhostConfig->RoamSpeed : 220.0f; }
+float AScrubbyGhostCharacter::GetInvestigateSpeed() const { return GhostConfig ? GhostConfig->InvestigateSpeed : 280.0f; }
+float AScrubbyGhostCharacter::GetChaseSpeed() const { return GhostConfig ? GhostConfig->ChaseSpeed : 420.0f; }
+float AScrubbyGhostCharacter::GetRoamRadius() const { return GhostConfig ? GhostConfig->RoamRadius : 1200.0f; }
+float AScrubbyGhostCharacter::GetAcceptanceRadius() const { return GhostConfig ? GhostConfig->AcceptanceRadius : 75.0f; }
+float AScrubbyGhostCharacter::GetMaxRoamMoveDuration() const { return GhostConfig ? GhostConfig->MaxRoamMoveDuration : 10.0f; }
+float AScrubbyGhostCharacter::GetSightRadius() const { return GhostConfig ? GhostConfig->SightRadius : 1600.0f; }
+float AScrubbyGhostCharacter::GetLoseSightRadius() const { return GhostConfig ? FMath::Max(GhostConfig->LoseSightRadius, GhostConfig->SightRadius) : 2000.0f; }
+float AScrubbyGhostCharacter::GetSightFOVDegrees() const { return GhostConfig ? GhostConfig->SightFOVDegrees : 75.0f; }
+float AScrubbyGhostCharacter::GetHearingRange() const { return GhostConfig ? GhostConfig->HearingRange : 1400.0f; }
+float AScrubbyGhostCharacter::GetMinHearingLoudness() const { return GhostConfig ? GhostConfig->MinHearingLoudness : 0.1f; }
+float AScrubbyGhostCharacter::GetLoudNoiseSprintThreshold() const { return GhostConfig ? GhostConfig->LoudNoiseSprintThreshold : 0.8f; }
+float AScrubbyGhostCharacter::GetTargetSwitchDistanceRatio() const { return GhostConfig ? GhostConfig->TargetSwitchDistanceRatio : 0.75f; }
+float AScrubbyGhostCharacter::GetCloseAwarenessRadius() const { return GhostConfig ? GhostConfig->CloseAwarenessRadius : 350.0f; }
+float AScrubbyGhostCharacter::GetLoseSightGraceDuration() const { return GhostConfig ? GhostConfig->LoseSightGraceDuration : 2.0f; }
+float AScrubbyGhostCharacter::GetMaxChaseDuration() const { return GhostConfig ? GhostConfig->MaxChaseDuration : 0.0f; }
+float AScrubbyGhostCharacter::GetInvestigateWaitDuration() const { return GhostConfig ? GhostConfig->InvestigateWaitDuration : 2.5f; }
+float AScrubbyGhostCharacter::GetJumpScareRange() const { return GhostConfig ? GhostConfig->JumpScareRange : 220.0f; }
+float AScrubbyGhostCharacter::GetJumpScareDuration() const { return GhostConfig ? GhostConfig->JumpScareDuration : 1.2f; }
+float AScrubbyGhostCharacter::GetAttackRange() const { return GhostConfig ? GhostConfig->AttackRange : 175.0f; }
+float AScrubbyGhostCharacter::GetAttackWarningDuration() const { return GhostConfig ? GhostConfig->AttackWarningDuration : 0.5f; }
+float AScrubbyGhostCharacter::GetAttackHitDuration() const { return GhostConfig ? GhostConfig->AttackHitDuration : 0.25f; }
+float AScrubbyGhostCharacter::GetAttackRecoveryDuration() const { return GhostConfig ? GhostConfig->AttackRecoveryDuration : 1.4f; }
+float AScrubbyGhostCharacter::GetCooldownStalkDistance() const { return GhostConfig ? GhostConfig->CooldownStalkDistance : 280.0f; }
+
+bool AScrubbyGhostCharacter::BP_CanTargetActor_Implementation(const AActor* Candidate) const
+{
+	const APawn* CandidatePawn = Cast<APawn>(Candidate);
+	return IsValid(CandidatePawn) && CandidatePawn->IsPlayerControlled();
+}
+
+void AScrubbyGhostCharacter::ReportGhostNoise(UObject* WorldContextObject, FVector NoiseLocation, float Loudness, AActor* NoiseInstigator, float MaxRange)
+{
+	UWorld* World = GEngine ? GEngine->GetWorldFromContextObject(WorldContextObject, EGetWorldErrorMode::ReturnNull) : nullptr;
+	if (!World || World->GetNetMode() == NM_Client)
+	{
+		return;
+	}
+
+	UAISense_Hearing::ReportNoiseEvent(
+		World,
+		NoiseLocation,
+		FMath::Clamp(Loudness, 0.0f, 10.0f),
+		NoiseInstigator,
+		MaxRange,
+		NAME_None);
+}
