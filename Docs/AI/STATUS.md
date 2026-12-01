@@ -1,6 +1,6 @@
 # สถานะงาน AI
 
-อัปเดต 30 พฤศจิกายน 2026 · ตัวละครเวอร์ชันใหม่และการเหยียดแขนเฉียงข้าง บน `CleaningSystem` · **IMPLEMENTED - PENDING MANUAL TEST**
+อัปเดต 1 ธันวาคม 2026 · ซ่อนตัวใน FPS, ถือของแบบอิงกล้อง และ Interaction Crosshair บน `PlayerSystem` · **IMPLEMENTED - PENDING MANUAL TEST**
 
 | ผู้รับผิดชอบ | งาน | สถานะ |
 | --- | --- | --- |
@@ -9,6 +9,10 @@
 | โชต | การพัฒนา C++ และระบบในความรับผิดชอบของโชต | ขอบเขตเจ้าของเดิม |
 | เมษา | ทดสอบ gameplay | ใช้ `/Game/ScrubbyBoo/Maps/Lvl_Test_Cleaning` |
 | UI | งาน UI ทุกส่วน | พักไว้ |
+
+## PlayerSystem · ซ่อนตัวใน FPS, ถือของแบบอิงกล้อง และ Interaction Crosshair · 1 ธันวาคม 2026
+
+**IMPLEMENTED - PENDING MANUAL TEST** · Claude Code รับช่วงจาก Codex · `PlayerSystem` ฐาน `282961c` · Compile และ Save ผ่าน `BP_PlayerFoundation`, `ABP_PlayerGrabIK`, `BPI_HeldItemPresentation` และ `WBP_InteractionCrosshair` (0 error, 0 warning, lint ไม่พบปัญหา) ผ่าน Unreal MCP พอร์ต 3000 · ลบ `ABP_MainChaFirstPersonView` ที่ไม่มีการอ้างอิง · ไม่รัน PIE · [วิธีทดสอบ](TASKS.md#playersystem--ซ่อนตัวใน-fps-ถือของแบบอิงกล้อง-และ-interaction-crosshair--1-ธันวาคม-2026)
 
 ## MainCha · การแสดงแขนในมุมบุคคลที่หนึ่ง
 

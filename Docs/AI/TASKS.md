@@ -8,6 +8,43 @@
 
 - งานพัฒนาใช้ [Implementation Only](../../AGENTS.md#workflow--implementation-only) เมษาเป็นผู้ทดสอบ gameplay ตามเกณฑ์ที่อนุมัติ รายการใน backlog ระบุเกณฑ์ของแต่ละ task
 
+## PlayerSystem · ซ่อนตัวใน FPS, ถือของแบบอิงกล้อง และ Interaction Crosshair · 1 ธันวาคม 2026
+
+**IMPLEMENTED - PENDING MANUAL TEST** · ผู้เล่นเดียว · Claude Code รับช่วงจาก Codex · `PlayerSystem` ฐาน `282961c` · UE 5.6.1 · Unreal MCP พอร์ต 3000 (`C:\Users\masap\GameLab`)
+
+งานนี้นำการแก้ Player ที่ค้างจาก `PlayerSystem` เดิมกลับมาที่ระดับกราฟบนฐานรวม `282961c` สำรองไฟล์ไว้ที่ `Documents/ScrubbyBoo-PlayerBackup-20261201-105857` และ `Documents/ScrubbyBoo-SyncBackup-20261201-110934` พร้อม manifest SHA-256 และเก็บ stash เดิมไว้ครบ
+
+- **ซ่อนตัวใน FPS:** `CharacterMesh0` ใช้ `Owner No See` ทั้งตัว และตั้ง `VisibilityBasedAnimTickOption = AlwaysTickPoseAndRefreshBones` เพื่อให้ animation, physical animation, IK และ Hand Colliders ทำงานต่อขณะมองไม่เห็น ปุ่ม V สลับ `Owner No See` ตามกล้องและทำงานเฉพาะตัวละครที่ควบคุมในเครื่อง ลบ `FirstPersonVisualMesh`, `SetFirstPersonArmVisible`, `SetFirstPersonVisualActive`, โหนด `Hide Bone by Name` ที่ `neck_01`, ตัวแปร `FirstPersonHiddenBone` และ `ABP_MainChaFirstPersonView` ซึ่งไม่มีการอ้างอิงแล้ว
+- **ถือของแบบอิงกล้อง:** ของทั่วไปที่จับด้วยมือซ้ายหรือขวาติดกับ `LeftHoldPoint` หรือ `RightHoldPoint` ใต้ `FirstPersonCamera` ของที่จับสองมือใช้ `TwoHandHoldPoint` ตรงกลางด้านล่าง `UpdateGenericHeldPoint` ขยับจุดถือด้วย interpolation และ sphere trace กันทะลุผนัง จึงไม่ขึ้นกับแขนที่ย้วย มือของตัวละครภายนอกใช้ IK ไปยังจุดบนผิวของวัตถุที่ใกล้ไหล่ข้างนั้นที่สุด ปล่อยมือทีละข้างได้ และคืน collision กับ physics เดิมเมื่อปล่อย
+- **อุปกรณ์ Cleaning:** ยังติดกับ Hand Collider ตาม grip เดิมเพื่อให้หัวไม้ถูถึงพื้นและ F scrub ทำงานเหมือนเดิม จุดอ้างอิงไหล่ของ Hand Collider เปลี่ยนจาก socket ที่ขยับตามฟิสิกส์เป็นตำแหน่งไหล่ที่บันทึกตอน BeginPlay ใน mesh space ถังขยะยังลากบนพื้นด้วย physics handle และไม่ติดกับจุดถือ
+- **`WBP_InteractionCrosshair`** (`/Game/ScrubbyBoo/Blueprints/Player/UI/`) แสดงจุดสีขาวกลางจอ 7 สถานะ คือ Idle, Interactable, Reaching, Holding, Dragging, Cleaning (วงความคืบหน้า 12 ช่อง) และ Out of Range เปลี่ยนสถานะด้วย animation 0.12 วินาที `UpdateInteractionCrosshair` ทำงานผ่าน timer ทุก `CrosshairUpdateInterval` (0.05 วินาที) เฉพาะผู้เล่นในเครื่อง ใช้ `ReadCrosshairAim`, `IsPointInHandReach`, `SampleInteractionCleaning`, `GetDraggedBin` และสถานะมือเดิม ไม่ใช้ Event Tick หรือ UMG binding ซ่อนเมื่อใช้กล้อง V และลบ widget เมื่อ Pawn ถูกทำลาย Cleaning Task HUD ไม่ถูกแก้
+- `BPI_HeldItemPresentation.UpdateHeldItemView` เป็นจุดต่อให้อุปกรณ์กำหนดภาพ FPS ของตัวเอง `DispatchHeldItemView` เรียกให้ทุกครั้งที่ถือ อุปกรณ์ Cleaning ยังไม่ได้ implement interface นี้เพราะเป็น asset ของ Cleaning
+
+| ค่าใน `BP_PlayerFoundation` | หมวด | ค่าเริ่มต้น |
+| --- | --- | --- |
+| `LeftHoldOffset` / `RightHoldOffset` | `ScrubbyBoo\|Object Holding` | `(0, -17, -30)` / `(0, 17, -30)` cm จากกล้อง |
+| `TwoHandHoldOffset` | `ScrubbyBoo\|Object Holding` | `(0, 0, -33)` cm |
+| `HoldForwardDistance` | `ScrubbyBoo\|Object Holding` | `45` cm |
+| `HoldRotationOffset` | `ScrubbyBoo\|Object Holding` | `(0, 0, 0)` |
+| `HoldPositionInterpSpeed` / `HoldRotationInterpSpeed` | `ScrubbyBoo\|Object Holding` | `18` / `18` |
+| `CrosshairUpdateInterval` | `ScrubbyBoo\|Crosshair` | `0.05` วินาที |
+| `HoldDistance` | `ScrubbyBoo\|Grab` | คืนเป็น `170` สำหรับการจับด้วย physics handle เดิม |
+
+### Checklist ทดสอบด้วยตนเอง
+
+1. เปิด `/Game/ScrubbyBoo/Maps/Lvl_Test_Cleaning` ใน Standalone PIE ผู้เล่นเดียว มองรอบตัวและก้มดูพื้น ไม่ควรเห็นส่วนใดของตัวละคร รวมแขนและมือ
+2. กด V ควรเห็นตัวละครครบทั้งหัว หู ลำตัว แขน และขา พร้อมท่ายื่นแขน crosshair ต้องหายไป กด V อีกครั้งเพื่อกลับ FPS
+3. จับของทั่วไปด้วยเมาส์ซ้ายและขวา ของควรอยู่ฝั่งเดียวกับมือ จับชิ้นเดียวกันสองมือแล้วควรอยู่ต่ำตรงกลาง ก้มและเงยแล้วตำแหน่งบนจอควรคงที่ ปล่อยทีละมือแล้ววัตถุกลับมาใช้ physics
+4. ใช้ไม้ถู ไม้กวาดหยากไย่ กด F ถู เก็บขยะ และลากถังขยะ ระบบ Cleaning และ HUD ต้องทำงานเหมือนเดิม
+5. ดู crosshair ทั้ง 7 สถานะ และกด Left Ctrl ค้างขณะถือของ
+
+### ข้อจำกัดที่ทราบ
+
+- ยังไม่ได้รัน PIE ตาม Implementation Only ค่า offset เป็นค่าตั้งต้นและอาจต้องปรับหลังเมษาทดสอบ
+- อุปกรณ์ Cleaning ยังใช้ตำแหน่งตาม Hand Collider จึงขยับขึ้นลงบนจอเมื่อก้มหรือเงย หากต้องการภาพ FPS แยก ต้องให้ฝั่ง Cleaning implement `BPI_HeldItemPresentation`
+- จุดถืออิงกล้องอัปเดตเฉพาะผู้เล่นในเครื่อง งาน multiplayer และ replication อยู่นอกขอบเขต
+- `BP_PlayerFoundation` บน `CleaningSystem` ยังอ้าง `ABP_MainChaFirstPersonView` ให้ใช้ไฟล์ Player จาก `PlayerSystem` เมื่อรวม branch
+
 ## MainCha · การแสดงแขนในมุมบุคคลที่หนึ่ง
 
 **IMPLEMENTED - PENDING MANUAL TEST** · ผู้เล่นเดียว · Codex · `CleaningSystem` ฐาน `5d487155fd3899b1f3a8b777108cc51156b11e94`
