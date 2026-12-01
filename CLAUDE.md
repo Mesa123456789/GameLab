@@ -1,4 +1,5 @@
 @AGENTS.md
+@Docs/AI/MESA_AI_RULES.md
 
 # Claude Code · Cleaning
 
