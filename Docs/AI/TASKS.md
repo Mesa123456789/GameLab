@@ -26,10 +26,14 @@
 3. จับสองมือ ปล่อยทีละมือ ลากถังขยะ และกด Ctrl ค้าง
 4. ของที่ถือควรอยู่ชิดขอบจอมากขึ้นและไม่บัง crosshair
 
+### ไม้ถูและ crosshair (รอบถัดมา)
+
+- `BP_Mop` implement `BPI_HeldItemPresentation` แล้ว `UpdateHeldItemView` หมุนไม้ถูรอบ `GripPointA` ที่มือ ใช้ floor trace ใต้มือคำนวณมุมเอียงให้หัวไม้ถูแตะพื้นด้านหน้า หันด้ามเข้าหาจอจากฝั่งมือที่ถือ (กลับด้านซ้าย/ขวา) และวาง `MopHead` กับ `HeadCleanZone` ให้ขนานพื้น เมื่อกด F จะใช้ `HandScrubOffset` กวาดหัวไม้ถูจริงซ้ายขวา จึงสัมผัสคราบตรงกับภาพ เมื่อปล่อย `CheckMopReleased` คืนมุมหัวไม้ถู ค่าอยู่ใน `ScrubbyBoo|Mop Presentation`: `MopInwardYaw` 10°, `MopMinTilt` 20°, `MopMaxTilt` 70°, `MopHeadFloorClearance` 3 cm, `MopScrubSweepAngle` 12°, `MopScrubOffsetReference` 6
+- `WBP_InteractionCrosshair` ขยายทั้งชุดด้วย `CrosshairScale` 1.8 (RenderScale ของ `RootCanvas` ใน PreConstruct ไม่ชนกับ animation ของ `CrosshairStates`) เส้นหนาขึ้นราว 30% และทุกชิ้นมีขอบดำโปร่ง 55% ความหนาเส้นกำหนดในขนาดของแต่ละชิ้น ยังไม่ได้เปิดเป็นตัวแปร `StrokeThickness`
+
 ### ข้อจำกัดที่ทราบ
 
-- งานปรับท่าถือไม้ถูยังไม่ได้ทำ ดูรายละเอียดในรายงานรอบนี้
-- ยังไม่ได้รัน PIE
+- ยังไม่ได้รัน PIE ค่ามุมไม้ถูและขนาด crosshair เป็นค่าตั้งต้น
 
 ## PlayerSystem · ซ่อนตัวใน FPS, ถือของแบบอิงกล้อง และ Interaction Crosshair · 1 ธันวาคม 2026
 
