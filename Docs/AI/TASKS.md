@@ -8,6 +8,84 @@
 
 - งานพัฒนาใช้ [Implementation Only](../../AGENTS.md#workflow--implementation-only) เมษาเป็นผู้ทดสอบ gameplay ตามเกณฑ์ที่อนุมัติ รายการใน backlog ระบุเกณฑ์ของแต่ละ task
 
+## MainCha2 · คืน Physical Animation แบบ floppy เดิม · 1 ธันวาคม 2026
+
+**IMPLEMENTED - PENDING MANUAL TEST** · ผู้เล่นเดียว · Claude Code รับช่วงจาก Codex · `PlayerSystem` ฐาน `f2eaf8c` (มีงาน Codex ที่ยังไม่ commit) · Unreal MCP พอร์ต 3000
+
+- **สาเหตุการเสียรูป:** `MainCha2_Skeleton` ถูกสร้างใหม่ตอน import และทุก bone มี Translation Retargeting = Animation เมื่อเล่นแอนิเมชันของ Manny ผ่าน compatible skeleton กระดูกจึงรับความยาวกระดูกของ Manny (pelvis 57 → 93.8 cm, head 96.8 → 155.2 cm) Codex แก้ปลายเหตุด้วยการถอด `ABP_Unarmed` ใช้ `ABP_PlayerGrabIK` เป็น Anim Class หลัก และ blend กับ Local Space Ref Pose ขาจึงค้างตาม reference pose และ physical animation ขับลำตัวไปหา A-pose ด้วย `PhysicsBlendWeight` 1.0 กับแรง drive ต่ำ ตัวจึงงอผิดธรรมชาติ
+- **ค่าที่กู้จากประวัติ:** ตั้ง retargeting แบบเดียวกับ `MainCha_Skeleton` (root = Animation, pelvis = AnimationScaled, ที่เหลือ = Skeleton) · `CharacterMesh0` กลับมาใช้ `ABP_Unarmed` และ BeginPlay ตั้ง `ABP_PlayerGrabIK` เป็น Post Process อีกครั้ง · ค่า Physical Animation กลับเป็นค่าตั้งแต่ 30c4a0a: `PhysicalAnimationStrength` 0.75 (เดิม 0.3), `PhysicsBlendWeight` 0.55 (1.0), `PositionStrength` 500 (100), `OrientationStrength` 650 (120), `Damping` 65 (10) · head drive กลับไปใช้ `HeadBackwardTilt` ตามแกนข้างของ `neck_01` แทน target ศูนย์
+- **`ABP_PlayerGrabIK`:** Input Pose ต่อเข้า Local To Component ตรงเหมือนเดิม ลบ Local Space Ref Pose / Blend Bone By Channel, โหนดแกว่งขา thigh/calf และฟังก์ชัน `UpdateMainChaWalk` · การเอื้อมแขนใช้ `upperarm_l/r` แบบ Replace ใน Parent Bone Space = reference pose ของ upperarm หมุนรอบแกน local Y (`LeftUpperArmY`/`RightUpperArmY` 14.75°) และ Z (`LeftUpperArmZ`/`RightUpperArmZ` 74.25°) Roll 0 จึงไม่รับ twist จากแอนิเมชัน (`UpdateArmReachRotation` ใน Update เดิม)
+- คงไว้: `MainCha2`, uniform scale 1.098915 (สูงเท่า MainCha1 165.8 cm), ตาสปริง, ปาก, Physics Asset, การจับ, จุดถืออิงกล้อง, ย่อ, crosshair, ไม้ถู, ถังขยะ และ HUD · ไม่ได้แก้ rig, FBX หรือ Cleaning
+- Compile Blueprint 20 รายการใต้ `/Game/ScrubbyBoo` ผ่าน 0 failed · lint `BP_PlayerFoundation` และ `ABP_PlayerGrabIK` ไม่พบปัญหา · ไม่รัน PIE
+
+### Checklist ทดสอบด้วยตนเอง
+
+1. `Lvl_Test_Cleaning` Standalone PIE กด V: ยืนด้วยท่า idle ของ Manny สัดส่วนไม่ยืด เดินแล้วเข่างอเป็นจังหวะ หยุดแล้วลำตัวโยกตามแรงเฉื่อย แขนและหัวห้อยแบบ floppy
+2. เอื้อมแขนซ้าย/ขวา: แขนยื่นไปข้างหน้าและออกด้านข้างเล็กน้อย ไม่บิด จับ ลาก ถู ย่อ และ HUD ทำงานเหมือนเดิม
+3. ตาสปริงและปากยังทำงาน
+
+### ข้อจำกัดที่ทราบ
+
+- ค่า Physical Animation ห้าค่าข้างต้นถูกเปลี่ยนเป็น 0.3/1.0/100/120/10 โดยไม่มีบันทึก จึงคืนเป็นค่าที่บันทึกไว้ หากค่าใหม่เป็นค่าที่เมษาตั้งเอง ให้แก้กลับใน Class Defaults
+- มุมเอื้อมเป็นค่าที่ Codex ตั้งไว้ อาจต้องปรับหลังทดสอบ · ตัวแปรท่าเดินของ Codex (`LeftThighStride` ฯลฯ) ยังอยู่แต่ไม่ถูกใช้
+
+## PlayerSystem · เปลี่ยนตัวละคร MainCha รุ่น rig ใหม่ ตาสปริง และปากพร้อมใช้ · 1 ธันวาคม 2026
+
+**IMPLEMENTED - PENDING MANUAL TEST** · ผู้เล่นเดียว · Claude Code · `PlayerSystem` ฐาน `f2eaf8c` · UE 5.6.1 · Unreal MCP พอร์ต 3000 (`C:\Users\masap\GameLab`)
+
+- **ไฟล์ต้นทาง:** `C:\Users\masap\Downloads\MainCha_UE-20261201T081912-89be.fbx` (MD5 `1ff26ca9…` ตรงกับ `Downloads\MainCha_UE\MainCha_UE.fbx` รอบที่ 2 หลังแก้ปากและคอ) คัดลอกไปที่ `Saved/Imports/MainCha2/MainCha2.fbx` (ไม่อยู่ใน Git) แล้ว import ด้วย FBX importer เดิม: Skeletal Mesh, Morph Targets เปิด, Animation ปิด, Import Normals, materials และ textures เปิด, scale 1
+- **asset ใหม่ใน `/Game/ScrubbyBoo/Art/Characters/MainCha/`:** `MainCha2` (109 กระดูก), `MainCha2_Skeleton`, `MainCha2_PhysicsAsset`, วัสดุ `Body_004`, `Eye_004`, `bLACE_003`, `Deepgrey_004`, `White_004` และ texture `Cha_Body`, `Cha_Eye` ความสูง mesh 150.9 cm ใกล้รุ่นเดิม (150.7) และหันไปทาง +Y เหมือนเดิม จึงใช้ transform เดิมของ `CharacterMesh0` (Z -86, Yaw -90, scale 1.1) และไม่แตะ capsule หรือกล้อง
+- **Skeleton ใหม่:** skeleton เดิมไม่เข้ากัน (รุ่นใหม่ไม่มี `neck_02`, `head` ต่อจาก `neck_01` และเพิ่มกระดูกหน้า หู และตา) จึงสร้าง `MainCha2_Skeleton` และตั้ง `SK_Mannequin` เป็น compatible skeleton เหมือนรุ่นเดิม เพื่อให้ `ABP_Unarmed` ยังใช้ได้ ชื่อกระดูกแขน ขา และลำตัวตาม UE5 Mannequin แกนกระดูกแบบ Mannequin แต่ ref pose เป็น A-pose
+- **Physics Asset:** สร้างจาก mesh ใหม่แบบ Capsule, minBoneSize 20 แล้วลบ body ของลูกตาออก เหลือ 12 body: `pelvis`, `spine_03`, `spine_05`, `head`, `upperarm_l/r`, `hand_l/r`, `thigh_l/r`, `foot_l/r` และ 11 constraint (`head` ต่อกับ `spine_05`) ฟิสิกส์ยังเริ่มใต้ `spine_01` ตามกราฟเดิม ขายัง kinematic
+- **`ABP_PlayerGrabIK`:** เปลี่ยน Target Skeleton เป็น `MainCha2_Skeleton` (เดิม `SK_Mannequin`) Two Bone IK ของมือ/เท้าและ pelvis ใช้ชื่อกระดูกเดิมได้ เพิ่ม `UpdateEyePhysics` ใน `EventBlueprintUpdateAnimation` (ต่อจาก Sequence เดิมเป็น `then_2` ไม่เพิ่ม Event Tick) และโหนด Transform (Modify) Bone สองตัวต่อท้าย IK มือ: `eye_l1`, `eye_r2` แบบ Rotation Additive ใน Parent Bone Space ไม่แก้ translation หรือ scale
+- **`BP_PlayerFoundation`:** `CharacterMesh0` ใช้ `MainCha2` (Physics Asset มากับ mesh) เปลี่ยน `Get Socket Transform` ใน `ConfigureUpperBodyJointLimits` จาก `neck_02` เป็น `neck_01` เพราะกระดูกที่ไม่มีอยู่จะคืน transform ของ component เพิ่มตัวแปรและฟังก์ชันปาก แล้วเรียก `ApplyMouthMorphTargets` ท้าย BeginPlay
+
+### ตาสปริง
+
+`UpdateEyePhysics` อ่านทิศหน้าจริงของกระดูก `head` หลังฟิสิกส์ของเฟรมก่อน (แกน Y ของ head คือด้านหน้า แกน X คือด้านบน) และความเร็วของ Pawn แล้วคำนวณสปริงแยกตาซ้าย/ขวา แกน yaw และ pitch ผ่าน `StepEyeAxis` เมื่อหัวหมุน ตาจะหมุนสวนทางตาม inertia แล้วสปริงดึงกลับ ความเร่งด้านข้าง ขึ้นลง และหน้าหลังผลักตาเล็กน้อย ตาขวาใช้สปริงอ่อนกว่าและ inertia มากกว่าตาม `EyeAsymmetry` เพื่อให้สองตาขยับไม่พร้อมกัน มุมถูก clamp ด้วย `EyeRotationLimit` และ dt สูงสุด 0.05 วินาทีกันกระตุก ตาหมุนรอบจุดกลางของกระดูกตาเท่านั้นและไม่เลื่อนออกจากเบ้า ปิดได้ด้วย `EyePhysicsEnabled`
+
+| ค่าใน `ABP_PlayerGrabIK` (Class Defaults) | หมวด | ค่าเริ่มต้น |
+| --- | --- | --- |
+| `EyePhysicsEnabled` | `ScrubbyBoo\|EyePhysics` | `true` |
+| `EyeInertiaStrength` | `ScrubbyBoo\|EyePhysics` | `1.0` (องศาที่ตาสวนต่อองศาที่หัวหมุน) |
+| `EyeRotationLimit` | `ScrubbyBoo\|EyePhysics` | `22` องศา |
+| `EyeSpringStrength` | `ScrubbyBoo\|EyePhysics` | `90` |
+| `EyeDamping` | `ScrubbyBoo\|EyePhysics` | `9` |
+| `EyeReturnSpeed` | `ScrubbyBoo\|EyePhysics` | `2.5` |
+| `EyeAccelerationStrength` | `ScrubbyBoo\|EyePhysics` | `0.25` |
+| `EyeAsymmetry` | `ScrubbyBoo\|EyePhysics` | `0.18` |
+
+### ปาก
+
+Morph Targets ที่ import มา: `Mouth_Open`, `Mouth_Wide`, `Mouth_O`, `Mouth_Smile`, `Mouth_Frown` ปากใช้ morph target เท่านั้น ไม่ขับกระดูก `c_jawbone_x` หรือ `c_lips_*` จึงไม่ซ้อนกับ deformation ของกระดูก และ morph ทำงานก่อน skinning ปากจึงติดหน้าเมื่อหัวขยับ
+
+| ใน `BP_PlayerFoundation` | หมวด | หน้าที่ |
+| --- | --- | --- |
+| `MouthOpenAmount`, `MouthWideAmount`, `MouthOAmount`, `MouthSmileAmount`, `MouthFrownAmount` | `ScrubbyBoo\|Mouth` | ค่า 0.0–1.0 เริ่มที่ 0 |
+| `SetMouthOpenness(Amount)` | `ScrubbyBoo\|Mouth` | clamp 0–1 แล้วตั้ง `Mouth_Open` เป็นจุดต่อ amplitude เสียงในอนาคต |
+| `SetMouthShape(Open, Wide, O, Smile, Frown)` | `ScrubbyBoo\|Mouth` | ตั้งทั้งห้าค่าแล้วเรียก `ApplyMouthMorphTargets` |
+| `ApplyMouthMorphTargets()` | `ScrubbyBoo\|Mouth` | ส่งค่าทั้งห้าเข้า `Set Morph Target` |
+
+ไม่ได้ทำ microphone, voice detection, voice networking หรือ lip-sync และไม่ได้แตะระบบ Voice Interaction
+
+### Checklist ทดสอบด้วยตนเอง
+
+1. เปิด `/Game/ScrubbyBoo/Maps/Lvl_Test_Cleaning` ใน Standalone PIE ผู้เล่นเดียว ในมุม FPS ไม่ควรเห็นตัวละคร ของที่ถือและอุปกรณ์ Cleaning ยังเห็น
+2. กด V ควรเห็น MainCha รุ่นใหม่ครบ พร้อมตา ปาก หู วัสดุและ texture ถูกต้อง เท้าแตะพื้น ไม่จม ไม่ลอย crosshair หายไป
+3. เดิน หยุด หมุนเมาส์เร็ว ๆ และกระโดด ตาสองข้างควรหน่วงและเด้งกลับแยกกัน ไม่หมุนเกินขอบ ไม่กระตุก ไม่หลุดเบ้า
+4. ตรวจความย้วย: หัวต้องติดคอ คอไม่ยืด แขนแกว่งเป็นธรรมชาติ ขามั่นคง ตัวไม่สั่นจากการชนกันเอง
+5. จับด้วยมือซ้าย ขวา สองมือ ปล่อยทีละข้าง ไม้ถู F ถู ลากถังขยะ เก็บขยะ คราบ หยากไย่ HUD และ Left Ctrl ย่อ ต้องทำงานเหมือนเดิม
+6. ทดสอบปาก: ตั้ง `MouthOpenAmount` เป็น 1 ใน Class Defaults ของ `BP_PlayerFoundation` ชั่วคราว แล้วกด V ปากควรเปิดและติดหน้า
+
+### ข้อจำกัดที่ทราบ
+
+- Unreal เปลี่ยนชื่อกระดูกตาเป็น `eye_l1` และ `eye_r2` เพราะชื่อ `eye_l`/`eye_r` ซ้ำกับ object mesh `Eye_L`/`Eye_R` ใน FBX (เทียบชื่อแบบไม่สนตัวพิมพ์) หากต้องการชื่อเดิม ให้เปลี่ยนชื่อ mesh object ใน Blender แล้ว export ใหม่ จากนั้นแก้ชื่อในโหนดตาสองตัว
+- Physics Asset ใหม่ไม่มี body ที่ `spine_01` และใช้ `thigh` แทน `calf` ต่างจากรุ่นเดิม การตั้งค่าในกราฟที่เรียก `spine_01` และ `neck_02` (drive และ limit) จึงไม่มีผลกับรุ่นใหม่ ส่วนที่มีผลคือ `spine_03`, `spine_05`, แขน และ `head` ยังไม่ได้ปิด collision ระหว่าง body ในตัวเองเพิ่มเติม (เหมือนรุ่นเดิม)
+- รุ่นใหม่เป็น A-pose ท่าจาก `ABP_Unarmed` ใช้ rotation ของ Manny ตามชื่อกระดูก ไหล่และศอกอาจต่างจากรุ่นเดิมเล็กน้อย ค่า Joint Target ของ IK ยังเป็นค่าเดิม
+- วัสดุและ texture ใหม่อยู่ที่ราก `MainCha/` เพราะชื่อ `Cha_Body`/`Cha_Eye` ซ้ำกับของเดิมใน `Texture/` ยังไม่ย้ายโฟลเดอร์
+- ค่า eye spring เป็นค่าตั้งต้น ยังไม่ได้รัน PIE ตาม Implementation Only
+- asset รุ่นเดิม `MainCha1`, `MainCha_Skeleton`, `MainCha_PhysicsAsset`, `Material/Body`, `Material/Eye` และ `Texture/*` ยังอยู่ครบและไม่มี asset อื่นอ้างแล้ว หากต้องการย้อนกลับ ให้ตั้ง `CharacterMesh0` เป็น `MainCha1` และ Target Skeleton ของ `ABP_PlayerGrabIK` กลับเป็น `SK_Mannequin` จะลบ asset รุ่นเดิมหลังเมษาอนุมัติเท่านั้น
+
 ## PlayerSystem · ระยะจับ, จับช่วย และจุดถือด้านข้าง · 1 ธันวาคม 2026
 
 **IMPLEMENTED - PENDING MANUAL TEST** · ผู้เล่นเดียว · Claude Code · `PlayerSystem` ต่อจาก `9917ee2` · `BP_PlayerFoundation` Compile 0 error, 0 warning, lint ไม่พบปัญหา
@@ -605,3 +683,29 @@ Input assets ที่ยังขาด: Interact/หยิบ, ปล่อย
 - ไฟล์ที่อนุญาตและไฟล์ที่เปลี่ยนจริง
 - ฟีเจอร์ที่ทำ ผล Compile และสถานะ `IMPLEMENTED - PENDING MANUAL TEST` จนกว่าเมษาจะยืนยันผล gameplay
 - Test level path, ปุ่มควบคุม, checklist ทดสอบด้วยตนเองแบบสั้น และข้อจำกัดที่ทราบ
+
+## MainCha2 · แก้การเสียรูปใน Player Blueprint · 1 ธันวาคม 2026
+
+**IMPLEMENTED - PENDING MANUAL TEST** · `PlayerSystem` ฐาน `f2eaf8c` · UE 5.6.1 · ยังไม่มี review commit
+
+- การประเมิน pose ใน Editor พบว่า Manny `MM_Idle` ย้าย pelvis ของ MainCha2 จาก Z 57.009 ไป 93.790 cm และ head จาก 96.817 ไป 155.172 cm เมื่อใช้ reference pose ผ่าน Player layer ตำแหน่งกระดูกที่ตรวจตรงกับ rig ใหม่
+- `BP_PlayerFoundation` ใช้ `MainCha2` กับ skeleton และ Physics Asset ของตัวเอง และตั้ง `ABP_PlayerGrabIK` เป็น Anim Class โดยตรง ถอดการรันเป็น Post Process ซ้ำ ใส่ guard ให้เริ่มอัปเดต gameplay หลัง BeginPlay ตั้งค่าตัวละครและ morph ปากแล้ว
+- MainCha1 สูง 150.733 cm ใน reference pose และ 165.806 cm ที่ scale 1.10 · MainCha2 สูง 150.881 cm · ตั้ง uniform scale 1.098915 ให้สูง 165.806 cm · Location (0,0,-86.774), Rotation (Pitch 0°, Yaw -90°, Roll 0°) · Capsule half height 88 cm
+- `ABP_PlayerGrabIK` ตั้ง upperarm Y (Pitch) +14.75° และ Z (Yaw) +74.25° แยกซ้าย/ขวาใน Class Defaults หมวด MainCha2 Arm Reach โดยใช้ bone-local additive และ Roll 0° · มุมอ้างอิงประมาณ 20° ออกด้านข้าง · Collider ตามมือเมื่อเอื้อม และแยก blend ไป IK เมื่อจับ ลาก หรือถู
+- กราฟ Physical Animation ข้าม body/constraint ชื่อเดิมที่ไม่มีใน Physics Asset ใหม่ ตั้ง head drive ให้ใช้ตำแหน่งเป็นกลางตาม constraint และลด shoulder twist limit เป็น 20° ส่วน geometry และ self-collision ของ Physics Asset ยังใช้ค่าที่นำเข้า
+- `Body_004` เปิด Used with Morph Targets และ recompile · พบ morph ปากครบ 5 ชื่อ · `BP_PlayerFoundation` และ `ABP_PlayerGrabIK` Compile ผ่าน 0 errors / 0 warnings
+- ทดสอบด้วยตนเองที่ `/Game/ScrubbyBoo/Maps/Lvl_Test_Cleaning` · กด V ดูสัดส่วน ตาและปาก · เดินและย่อด้วย Ctrl · กดเมาส์ทีละข้างแล้วจับสองมือ · กด F ถูและลองลากถังพร้อมถือของ · ฐาน pose ปัจจุบันไม่เล่นคลิป locomotion ของ Manny จึงต้องตรวจภาพการเดินและการเข้าถึง Grip จริงในเกม
+
+### MainCha2 · ท่าเดินขา
+
+**IMPLEMENTED - PENDING MANUAL TEST** · `PlayerSystem` · `ABP_PlayerGrabIK` Compile และ Save ผ่าน 0 errors / 0 warnings
+
+- เพิ่มการแกว่งต้นขาและพับเข่าสลับข้างแบบ additive จาก reference pose ของ MainCha2 ใช้ความเร็วและทิศการเดินจริง พร้อม blend ตอนเริ่มและหยุด ใช้ Anim Blueprint update เดิม
+- เมื่อย่อ ท่าเดินค่อย ๆ ลดน้ำหนักเพื่อให้ IK ขาเดิมรับช่วง · ทดสอบเดินหน้า ถอย และเดินด้านข้างด้วยมุมกล้อง V ใน `Lvl_Test_Cleaning`
+
+### MainCha2 · เพิ่มแรงเฉื่อยให้ขา
+
+**IMPLEMENTED - PENDING MANUAL TEST** · `PlayerSystem` · `ABP_PlayerGrabIK` Compile และ Save ผ่าน 0 errors / 0 warnings
+
+- ใช้ `Vector Spring Interp` แยกซ้ายและขวาให้ต้นขากับเข่าตามท่าเดินแบบมีแรงหน่วง และเพิ่มการแกว่งจากแรงเฉื่อยเมื่อออกตัว เบรก หรือเปลี่ยนทิศ ใช้ Anim Blueprint update เดิมและไม่มี body collision เพิ่ม
+- ค่าเริ่มต้น `LegSwingStiffness` 155, `LegSwingDamping` 0.43 ในหมวด `ScrubbyBoo|MainCha2 Walk` · ใช้กล้อง V ตรวจการแกว่งและการหยุดใน `Lvl_Test_Cleaning`

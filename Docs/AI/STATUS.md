@@ -1,6 +1,6 @@
 # สถานะงาน AI
 
-อัปเดต 1 ธันวาคม 2026 · ซ่อนตัวใน FPS, ถือของแบบอิงกล้อง และ Interaction Crosshair บน `PlayerSystem` · **IMPLEMENTED - PENDING MANUAL TEST**
+อัปเดต 1 ธันวาคม 2026 · คืน Physical Animation แบบ floppy และ locomotion ของ MainCha2 บน `PlayerSystem` · **IMPLEMENTED - PENDING MANUAL TEST**
 
 | ผู้รับผิดชอบ | งาน | สถานะ |
 | --- | --- | --- |
@@ -9,6 +9,14 @@
 | โชต | การพัฒนา C++ และระบบในความรับผิดชอบของโชต | ขอบเขตเจ้าของเดิม |
 | เมษา | ทดสอบ gameplay | ใช้ `/Game/ScrubbyBoo/Maps/Lvl_Test_Cleaning` |
 | UI | งาน UI ทุกส่วน | พักไว้ |
+
+## MainCha2 · คืน Physical Animation แบบ floppy เดิม · 1 ธันวาคม 2026
+
+**IMPLEMENTED - PENDING MANUAL TEST** · Claude Code · `PlayerSystem` ฐาน `f2eaf8c` · แก้ retargeting ของ `MainCha2_Skeleton`, `BP_PlayerFoundation` และ `ABP_PlayerGrabIK` · Compile 20 Blueprint ผ่าน 0 failed · ไม่รัน PIE · [รายละเอียด](TASKS.md#maincha2--คืน-physical-animation-แบบ-floppy-เดิม--1-ธันวาคม-2026)
+
+## PlayerSystem · เปลี่ยนตัวละคร MainCha รุ่น rig ใหม่ · 1 ธันวาคม 2026
+
+**IMPLEMENTED - PENDING MANUAL TEST** · Claude Code · `PlayerSystem` ฐาน `f2eaf8c` · import `MainCha2`, `MainCha2_Skeleton` และ `MainCha2_PhysicsAsset` จาก `MainCha_UE-20261201T081912-89be.fbx` · แก้ `BP_PlayerFoundation` และ `ABP_PlayerGrabIK` · Compile Blueprint 20 รายการใต้ `/Game/ScrubbyBoo` ผ่าน (0 failed) และ lint สอง asset ที่แก้ไม่พบปัญหา ผ่าน Unreal MCP พอร์ต 3000 · ไม่รัน PIE · เก็บ asset รุ่นเดิมไว้ · [วิธีทดสอบ](TASKS.md#playersystem--เปลี่ยนตัวละคร-maincha-รุ่น-rig-ใหม่-ตาสปริง-และปากพร้อมใช้--1-ธันวาคม-2026)
 
 ## PlayerSystem · ซ่อนตัวใน FPS, ถือของแบบอิงกล้อง และ Interaction Crosshair · 1 ธันวาคม 2026
 
@@ -128,3 +136,7 @@
 - Unreal MCP ใช้งานกับ Editor ได้จริงและใช้สร้าง แก้ ตรวจกราฟ และ Compile Blueprint ของ P-01 แล้ว
 - บันทึก P-01 ใน [TASKS](TASKS.md) เป็นประวัติจากก่อนเปลี่ยน workflow ส่วนผล gameplay ของต้นแบบ Physics Grab ปัจจุบันรอเมษายืนยัน
 - ใช้ [TASKS](TASKS.md) สำหรับลำดับงาน และ [INTERFACES](INTERFACES.md) สำหรับจุดเชื่อม Player–Cleaning
+
+### MainCha2 · การแก้ pose ใน Player Blueprint
+
+**IMPLEMENTED - PENDING MANUAL TEST** · Codex · `PlayerSystem` ฐาน `f2eaf8c` · Compile และ Save ผ่าน · รายละเอียดและวิธีทดสอบอยู่ใน TASKS หัวข้อ MainCha2
