@@ -97,3 +97,12 @@ Mirror the same system boundaries in `Content/ScrubbyBoo/Blueprints/` (`Core/`, 
 - **Build & Project File Verification**: Use `.agents/skills/ue5-build/SKILL.md` whenever compiling or regenerating Visual Studio project files.
 - **Multiplayer Feature & BP Handover**: Use `.agents/skills/mp-bp-handover/SKILL.md` whenever designing or implementing a multiplayer system, replicated Actor/Component, or Blueprint-exposed C++ API.
 - **Architecture Reference**: Keep `Docs/MultiplayerArchitecture.md` updated as core multiplayer systems and Blueprint contracts are added.
+
+---
+
+## Co-Worker Blueprint AI Workflow (Mesa — Codex / Claude Code)
+- Root `AGENTS.md` is owned by the Git Manager (Chot) and governs C++, networking, and shared repository rules — **do not overwrite this file**.
+- Mesa's Blueprint-only Codex & Claude Code rules and task tracking live in:
+  - `Docs/AI/MESA_AI_RULES.md` (full Thai workflow rules for Codex & Claude Code)
+  - `CLAUDE.md` (Claude Code Cleaning instructions)
+  - `Docs/AI/STATUS.md`, `Docs/AI/TASKS.md`, `Docs/AI/INTERFACES.md`
