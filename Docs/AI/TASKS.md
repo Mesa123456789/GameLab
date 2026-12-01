@@ -8,6 +8,29 @@
 
 - งานพัฒนาใช้ [Implementation Only](../../AGENTS.md#workflow--implementation-only) เมษาเป็นผู้ทดสอบ gameplay ตามเกณฑ์ที่อนุมัติ รายการใน backlog ระบุเกณฑ์ของแต่ละ task
 
+## PlayerSystem · ระยะจับ, จับช่วย และจุดถือด้านข้าง · 1 ธันวาคม 2026
+
+**IMPLEMENTED - PENDING MANUAL TEST** · ผู้เล่นเดียว · Claude Code · `PlayerSystem` ต่อจาก `9917ee2` · `BP_PlayerFoundation` Compile 0 error, 0 warning, lint ไม่พบปัญหา
+
+- **ระยะจับ:** เดิมจับได้เมื่อ Hand Collider (รัศมี 18 cm) ที่ยื่นจากไหล่ราว 31 cm แตะวัตถุ และ crosshair trace ไกล 250 cm แล้วเช็กว่าจุดชนอยู่ใกล้มือ ตอนนี้เมื่อกดเมาส์ `TryAssistedGrab` ใช้ sphere trace จากกล้อง (`GrabAssistTraceRadius` 6 cm) ถ้าโดนของที่จับได้ภายใน `GrabReachDistance` 220 cm จะเรียก `TryOverlapGrab` เดิม ของจึงเข้าจุดถือหรือมือทันที trace ใช้ช่อง Visibility จึงจับทะลุผนังไม่ได้ และไม่สนใจของที่อีกมือถืออยู่
+- **รัศมีตรวจจับ:** `GrabDetectionRadius` 22.5 cm (เดิม 18, +25%) ตั้งให้ Hand Collider ทั้งสองข้างตอน BeginPlay
+- **Crosshair:** `ReadCrosshairAim` ใช้ `FindGrabTarget` ตัวเดียวกับการจับ แสดง Interactable เมื่ออยู่ใน 220 cm และ Out of Range ถึง `CrosshairOutOfRangeDistance` 330 cm ลบ `IsPointInHandReach` ที่ไม่ใช้แล้ว
+- **จุดถือด้านข้าง:** `LeftHoldOffset` / `RightHoldOffset` Y จาก ∓17 เป็น ∓22 cm (+29%) ระยะหน้า 45 cm และความสูง −30 cm คงเดิม ของสองมือยังอยู่ตรงกลางด้านล่าง
+- `HoldDistance` 170 ใช้เฉพาะ `UpdateGrabTargets` ของ physics-handle grab เดิมซึ่ง input ปัจจุบันไม่ได้เรียก จึงไม่แก้
+- ค่าใหม่อยู่ในหมวด `ScrubbyBoo|Interaction`
+
+### Checklist ทดสอบด้วยตนเอง
+
+1. เล็งของที่ระยะ 1–2 เมตรแล้วกดเมาส์ซ้ายหรือขวา ของควรเข้ามืออย่างถูกข้าง crosshair เป็นวงกลมก่อนกด
+2. เล็งของที่ไกลกว่า 2.2 เมตร crosshair ควรเป็นจุดจาง และกดแล้วไม่จับ เล็งของหลังผนังแล้วต้องจับไม่ได้
+3. จับสองมือ ปล่อยทีละมือ ลากถังขยะ และกด Ctrl ค้าง
+4. ของที่ถือควรอยู่ชิดขอบจอมากขึ้นและไม่บัง crosshair
+
+### ข้อจำกัดที่ทราบ
+
+- งานปรับท่าถือไม้ถูยังไม่ได้ทำ ดูรายละเอียดในรายงานรอบนี้
+- ยังไม่ได้รัน PIE
+
 ## PlayerSystem · ซ่อนตัวใน FPS, ถือของแบบอิงกล้อง และ Interaction Crosshair · 1 ธันวาคม 2026
 
 **IMPLEMENTED - PENDING MANUAL TEST** · ผู้เล่นเดียว · Claude Code รับช่วงจาก Codex · `PlayerSystem` ฐาน `282961c` · UE 5.6.1 · Unreal MCP พอร์ต 3000 (`C:\Users\masap\GameLab`)
