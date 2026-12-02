@@ -1,0 +1,341 @@
+// Copyright Epic Games, Inc. All Rights Reserved.
+
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Components/ActorComponent.h"
+#include "Shared/ScrubbyMultiplayerTypes.h"
+#include "ScrubbyGrabSyncComponent.generated.h"
+
+class AActor;
+class APawn;
+class APlayerController;
+class UPhysicsHandleComponent;
+class UPrimitiveComponent;
+class UObject;
+
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnScrubbyLocalPlayerReady, APlayerController*, LocalController);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnScrubbyHandStateChanged, EScrubbyHandSide, Hand, const FScrubbyHandSyncState&, NewState);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnScrubbyScrubbingChanged, bool, bNewScrubbing);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FOnScrubbyGrabRejected, EScrubbyHandSide, Hand, AActor*, TargetActor, const FString&, Reason);
+
+/**
+ * Replicated component owned by AScrubbyPlayerBase (or attached to BP_PlayerFoundation) to synchronize
+ * Left/Right hand grab states, cleaning tool notifications, server-authoritative held-actor transforms,
+ * server-side physics drag handles, and remote IK targets across clients.
+ */
+UCLASS(ClassGroup = (ScrubbyBoo), meta = (BlueprintSpawnableComponent))
+class SCRUBBYBOOGAME_API UScrubbyGrabSyncComponent : public UActorComponent
+{
+	GENERATED_BODY()
+
+public:
+	UScrubbyGrabSyncComponent();
+
+	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
+	virtual void BeginPlay() override;
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+	virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
+
+	/** Fires once on the locally controlled client (even if Controller replicates after BeginPlay / Seamless Travel). */
+	UPROPERTY(BlueprintAssignable, Category = "ScrubbyBoo|Grab")
+	FOnScrubbyLocalPlayerReady OnLocalPlayerReady;
+
+	/** Fires on Server and all Clients whenever Left or Right hand grab state changes. */
+	UPROPERTY(BlueprintAssignable, Category = "ScrubbyBoo|Grab")
+	FOnScrubbyHandStateChanged OnHandStateChanged;
+
+	/** Fires on Server and all Clients whenever primary scrub input state toggles. */
+	UPROPERTY(BlueprintAssignable, Category = "ScrubbyBoo|Grab")
+	FOnScrubbyScrubbingChanged OnScrubbingChanged;
+
+	/** Fires on the owning client if the server rejects a grab request (e.g., locked by another player or out of reach). */
+	UPROPERTY(BlueprintAssignable, Category = "ScrubbyBoo|Grab")
+	FOnScrubbyGrabRejected OnGrabRejected;
+
+	/** Owning client / Blueprint entry point to request grabbing TargetActor with the specified hand. */
+	UFUNCTION(BlueprintCallable, Category = "ScrubbyBoo|Grab")
+	void RequestGrab(EScrubbyHandSide Hand, AActor* TargetActor, UPrimitiveComponent* TargetComponent = nullptr, EScrubbyHoldMode RequestedHoldMode = EScrubbyHoldMode::GenericCameraHold);
+
+	/** Owning client / Blueprint entry point to release whatever the specified hand is holding or dragging. */
+	UFUNCTION(BlueprintCallable, Category = "ScrubbyBoo|Grab")
+	void RequestRelease(EScrubbyHandSide Hand);
+
+	/** Owning client / Blueprint entry point to update whether a hand is extending toward a target. */
+	UFUNCTION(BlueprintCallable, Category = "ScrubbyBoo|Grab")
+	void RequestSetReaching(EScrubbyHandSide Hand, bool bReaching);
+
+	/** Owning client / Blueprint entry point to update primary scrub/use input (e.g., holding F). */
+	UFUNCTION(BlueprintCallable, Category = "ScrubbyBoo|Grab")
+	void RequestSetScrubInput(bool bScrubHeld);
+
+	/** Submits local world-space IK/drag target transforms at HoldTargetSendRateHz while reaching or holding. */
+	UFUNCTION(BlueprintCallable, Category = "ScrubbyBoo|Grab")
+	void SubmitLocalHoldTargets(bool bHasLeft, FVector LeftLoc, FRotator LeftRot, bool bHasRight, FVector RightLoc, FRotator RightRot, float AimPitch);
+
+	/**
+	 * Optional explicit world-space transform for the actor held by Hand (throttled at HoldTargetSendRateHz).
+	 * Use when the held actor's pivot/orientation (e.g., floor-tilted BP_Mop) differs from the hand IK grip point.
+	 * When not called, bDriveHeldActorTransformOnServer falls back to SubmitLocalHoldTargets.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "ScrubbyBoo|Grab")
+	void SubmitLocalHeldActorTransform(EScrubbyHandSide Hand, FVector ActorLocation, FRotator ActorRotation);
+
+	/**
+	 * Submits the desired world-space pull target for an active EScrubbyHoldMode::PhysicsDrag handle
+	 * (e.g., BP_GarbageBin or future draggable props), decoupled from visual hand-IK targets.
+	 * When bControlRotation is false (default), updates target location only so floor-dragged props stay naturally upright.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "ScrubbyBoo|Grab")
+	void SubmitLocalPhysicsDragTarget(EScrubbyHandSide Hand, FVector TargetLocation, FRotator TargetRotation = FRotator::ZeroRotator, bool bControlRotation = false);
+
+	/** Server-only forced release of both hands (auto-called on EndPlay/UnPossessed; callable by Ghost AI hits/stuns). */
+	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "ScrubbyBoo|Grab")
+	void ForceDropAll();
+
+	/** Server-only forced release of any hand currently holding TargetActor (e.g., garbage collected into bin). */
+	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "ScrubbyBoo|Grab")
+	void ForceReleaseActor(AActor* TargetActor);
+
+	/** Triggers an immediate local-controller readiness check (called by AScrubbyPlayerBase on possession/controller replication). */
+	void NotifyControllerChanged();
+
+	/** Returns the replicated grab state for the given hand. */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|Grab")
+	FScrubbyHandSyncState GetHandState(EScrubbyHandSide Hand) const;
+
+	/** Returns true when the given hand is either reaching or holding/dragging an actor. */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|Grab")
+	bool IsHandActive(EScrubbyHandSide Hand) const;
+
+	/** Returns true when the given hand is currently holding or dragging an actor. */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|Grab")
+	bool IsHandHolding(EScrubbyHandSide Hand) const;
+
+	/** Returns the replicated actor currently held by the given hand, or nullptr if empty. */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|Grab")
+	AActor* GetHeldActor(EScrubbyHandSide Hand) const;
+
+	/** Returns true when both hands of this player are holding the exact same valid actor. */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|Grab")
+	bool IsHoldingTwoHanded() const;
+
+	/** Returns the current replicated scrub input state. */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|Grab")
+	bool IsScrubbing() const { return bIsScrubbing; }
+
+	/** Returns smoothed remote world-space hand IK target for non-owning observers (ABP_PlayerGrabIK). */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|Grab")
+	bool GetSmoothedRemoteHandTarget(EScrubbyHandSide Hand, FVector& OutLocation, FRotator& OutRotation) const;
+
+	/**
+	 * Convenience IK query for ABP_PlayerGrabIK on remote observers.
+	 * Returns smoothed remote hand target when active, falling back to the held component/actor location on late-join/first frame.
+	 */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|Grab")
+	bool GetHandIKContact(EScrubbyHandSide Hand, FVector& OutWorldLocation, FRotator& OutWorldRotation) const;
+
+	/** Returns smoothed remote aim pitch in degrees for non-owning third-person arm/spine animation. */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|Grab")
+	float GetSmoothedRemoteAimPitch() const { return SmoothedAimPitch; }
+
+	/** Local helper check mirroring server acquisition rules (used for crosshair/assisted grab filtering). */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|Grab")
+	bool CanLocallyGrabActor(AActor* CandidateActor) const;
+
+	/** Returns true once OnLocalPlayerReady has fired on the owning local client. */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|Grab")
+	bool IsLocalSetupReady() const { return bLocalSetupReady; }
+
+protected:
+	/** Maximum server-validated reach distance (cm) from player pawn to target component/actor (includes latency buffer). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab", meta = (ClampMin = "50.0", ClampMax = "600.0"))
+	float MaxGrabReachDistance = 260.0f;
+
+	/** Maximum distance (cm) before an active server physics drag handle auto-releases. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab", meta = (ClampMin = "100.0", ClampMax = "800.0"))
+	float MaxPhysicsDragDistance = 300.0f;
+
+	/** Network send cap (Hz) for unreliable world-space hold/drag target updates from the owning client. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab", meta = (ClampMin = "5.0", ClampMax = "60.0"))
+	float HoldTargetSendRateHz = 20.0f;
+
+	/** Interpolation speed on remote observers smoothing RemoteAimState into ABP_PlayerGrabIK. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab", meta = (ClampMin = "1.0", ClampMax = "40.0"))
+	float RemoteAimInterpSpeed = 16.0f;
+
+	/** Default multi-player grab permission when target does not implement IScrubbyGrabbableInterface. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab")
+	bool bDefaultAllowMultiPlayerGrab = false;
+
+	/** When true, the server drives the world transform of actors held in GenericCameraHold or ToolGrip modes so movement replicates to all players. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab")
+	bool bDriveHeldActorTransformOnServer = true;
+
+	/** When true, switches solid physics primitives on held GenericCameraHold/ToolGrip actors to QueryOnly and ignores Pawn blocking across Server and all Clients while held, restoring originals on release. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab")
+	bool bDisableHeldActorSolidCollision = true;
+
+	/** When true, physics simulation is temporarily disabled on GenericCameraHold/ToolGrip actors while held and restored on final release. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab")
+	bool bDisableHeldActorPhysics = true;
+
+	/** When true, temporarily pauses local ReplicateMovement on the owning client while holding a GenericCameraHold/ToolGrip actor so stale server movement packets do not fight local attachment or mop tilt. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab")
+	bool bPauseClientMovementRepWhileHolding = true;
+
+	/** Server-side interpolation speed (0 = instant snap) when driving held actor transforms under bDriveHeldActorTransformOnServer. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab", meta = (ClampMin = "0.0", ClampMax = "60.0"))
+	float HeldActorServerInterpSpeed = 25.0f;
+
+	/** Maximum distance (cm) from player pawn that a server-driven held actor may be positioned (clamped radially on server). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab", meta = (ClampMin = "50.0", ClampMax = "600.0"))
+	float MaxHeldActorDistance = 260.0f;
+
+	/** When true, EScrubbyHoldMode::PhysicsDrag requests drive a server-authoritative PhysicsHandleComponent. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab")
+	bool bEnableServerPhysicsDrag = true;
+
+	/** Linear stiffness applied to the server-side physics drag handle. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab", meta = (ClampMin = "10.0"))
+	float ServerPhysicsHandleLinearStiffness = 750.0f;
+
+	/** Linear damping applied to the server-side physics drag handle. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab", meta = (ClampMin = "1.0"))
+	float ServerPhysicsHandleLinearDamping = 200.0f;
+
+	/** Replicated state for the player's left hand. */
+	UPROPERTY(ReplicatedUsing = OnRep_LeftHandState, BlueprintReadOnly, Category = "ScrubbyBoo|Grab")
+	FScrubbyHandSyncState LeftHandState;
+
+	/** Replicated state for the player's right hand. */
+	UPROPERTY(ReplicatedUsing = OnRep_RightHandState, BlueprintReadOnly, Category = "ScrubbyBoo|Grab")
+	FScrubbyHandSyncState RightHandState;
+
+	/** Replicated scrubbing/use input flag (e.g., holding F). */
+	UPROPERTY(ReplicatedUsing = OnRep_IsScrubbing, BlueprintReadOnly, Category = "ScrubbyBoo|Grab")
+	bool bIsScrubbing = false;
+
+	/** Replicated remote aim & IK targets sent to non-owning clients. */
+	UPROPERTY(ReplicatedUsing = OnRep_RemoteAimState)
+	FScrubbyRemoteAimState RemoteAimState;
+
+	UFUNCTION()
+	void OnRep_LeftHandState();
+
+	UFUNCTION()
+	void OnRep_RightHandState();
+
+	UFUNCTION()
+	void OnRep_IsScrubbing();
+
+	UFUNCTION()
+	void OnRep_RemoteAimState();
+
+	UFUNCTION(Server, Reliable)
+	void Server_RequestGrab(EScrubbyHandSide Hand, AActor* TargetActor, UPrimitiveComponent* TargetComponent, EScrubbyHoldMode RequestedHoldMode);
+
+	UFUNCTION(Server, Reliable)
+	void Server_RequestRelease(EScrubbyHandSide Hand);
+
+	UFUNCTION(Server, Reliable)
+	void Server_SetReaching(EScrubbyHandSide Hand, bool bReaching);
+
+	UFUNCTION(Server, Reliable)
+	void Server_SetScrubInput(bool bScrubHeld);
+
+	UFUNCTION(Server, Unreliable)
+	void Server_UpdateHoldTargets(const FScrubbyRemoteAimState& NewAimState);
+
+	UFUNCTION(Server, Unreliable)
+	void Server_UpdateHeldActorTransform(EScrubbyHandSide Hand, FVector_NetQuantize10 ActorLocation, FRotator ActorRotation);
+
+	UFUNCTION(Server, Unreliable)
+	void Server_UpdatePhysicsDragTarget(EScrubbyHandSide Hand, FVector_NetQuantize10 TargetLocation, FRotator TargetRotation, bool bControlRotation);
+
+	UFUNCTION(Client, Unreliable)
+	void Client_NotifyGrabRejected(EScrubbyHandSide Hand, AActor* TargetActor, const FString& Reason);
+
+private:
+	void TryInitializeLocalPlayer();
+	FScrubbyHandSyncState& GetMutableHandState(EScrubbyHandSide Hand);
+	const FScrubbyHandSyncState& GetConstHandState(EScrubbyHandSide Hand) const;
+	void NotifyHandRep(EScrubbyHandSide Hand);
+
+	bool HasOwnerAuthority() const;
+	bool IsOwnerLocallyControlled() const;
+	APawn* GetOwnerPawn() const;
+	static UObject* FindGrabbableInterfaceObject(AActor* TargetActor);
+	static UPrimitiveComponent* FindPhysicsPrimitive(AActor* TargetActor, UPrimitiveComponent* PreferredComponent);
+	static bool ShouldDriveTransformForMode(EScrubbyHoldMode Mode);
+
+	void ReleaseHandOnServer(EScrubbyHandSide Hand);
+	void ClearServerActorTarget(EScrubbyHandSide Hand);
+	void SyncHeldActorPhysicsForHand(EScrubbyHandSide Hand, const FScrubbyHandSyncState& NewState);
+	void RestorePhysicsForReleasedActor(AActor* ReleasedActor, UPrimitiveComponent* ReleasedComponent);
+	void CleanupAllTrackedPhysics();
+
+	UPhysicsHandleComponent* EnsureServerPhysicsHandle(EScrubbyHandSide Hand);
+	UPhysicsHandleComponent* GetServerPhysicsHandle(EScrubbyHandSide Hand) const;
+	void ReleaseServerPhysicsHandle(EScrubbyHandSide Hand);
+	void UpdateServerPhysicsHandles();
+	void UpdateServerDrivenHeldActors(float DeltaTime);
+	void AutoSubmitClientHeldActorTransforms();
+	void SyncHostHeldActorTransformsToRemoteAim();
+	void UpdateRemoteObservedHeldActors(float DeltaTime);
+	void ApplyServerDrivenTransform(AActor* HeldActor, const FVector& TargetLoc, const FRotator& TargetRot, float DeltaTime) const;
+	void NotifyHeldToolsScrubInput(bool bScrubHeld) const;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UPhysicsHandleComponent> ServerLeftPhysicsHandle = nullptr;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UPhysicsHandleComponent> ServerRightPhysicsHandle = nullptr;
+
+	bool bLocalSetupReady = false;
+	double LastHoldTargetSendTime = -1.0;
+	double LastLeftActorTransformSendTime = -1.0;
+	double LastRightActorTransformSendTime = -1.0;
+	double LastLeftPhysicsDragSendTime = -1.0;
+	double LastRightPhysicsDragSendTime = -1.0;
+	double LastHostActorMirrorTime = -1.0;
+
+	EScrubbyHandSide PrimaryTwoHandHoldSide = EScrubbyHandSide::Left;
+
+	bool bHasServerLeftActorTarget = false;
+	FVector ServerLeftActorTargetLoc = FVector::ZeroVector;
+	FRotator ServerLeftActorTargetRot = FRotator::ZeroRotator;
+
+	bool bHasServerRightActorTarget = false;
+	FVector ServerRightActorTargetLoc = FVector::ZeroVector;
+	FRotator ServerRightActorTargetRot = FRotator::ZeroRotator;
+
+	TWeakObjectPtr<AActor> PrevLeftHeldActor;
+	TWeakObjectPtr<UPrimitiveComponent> PrevLeftHeldComponent;
+	EScrubbyHoldMode PrevLeftHoldMode = EScrubbyHoldMode::None;
+
+	TWeakObjectPtr<AActor> PrevRightHeldActor;
+	TWeakObjectPtr<UPrimitiveComponent> PrevRightHeldComponent;
+	EScrubbyHoldMode PrevRightHoldMode = EScrubbyHoldMode::None;
+
+	TMap<TWeakObjectPtr<UPrimitiveComponent>, bool> SavedPhysicsStates;
+	TMap<TWeakObjectPtr<UPrimitiveComponent>, ECollisionEnabled::Type> SavedCollisionEnabledStates;
+	TMap<TWeakObjectPtr<UPrimitiveComponent>, ECollisionResponse> SavedPawnCollisionResponses;
+	TMap<TWeakObjectPtr<AActor>, bool> SavedReplicateMovementStates;
+
+	FVector SmoothedLeftLocation = FVector::ZeroVector;
+	FRotator SmoothedLeftRotation = FRotator::ZeroRotator;
+	FVector SmoothedRightLocation = FVector::ZeroVector;
+	FRotator SmoothedRightRotation = FRotator::ZeroRotator;
+	float SmoothedAimPitch = 0.0f;
+	bool bPrevSmoothedHasLeft = false;
+	bool bPrevSmoothedHasRight = false;
+	bool bHasInitializedAimPitch = false;
+
+	FVector SmoothedLeftHeldActorLoc = FVector::ZeroVector;
+	FRotator SmoothedLeftHeldActorRot = FRotator::ZeroRotator;
+	bool bPrevSmoothedHasLeftActor = false;
+	FVector SmoothedRightHeldActorLoc = FVector::ZeroVector;
+	FRotator SmoothedRightHeldActorRot = FRotator::ZeroRotator;
+	bool bPrevSmoothedHasRightActor = false;
+};
