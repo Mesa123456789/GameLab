@@ -251,6 +251,12 @@ struct FScrubbyGhostMoveTaskInstanceData
 	/** If true and bChaseTarget is false, moves to Controller->GetLastKnownLocation() and clears it on arrival. */
 	UPROPERTY(EditAnywhere, Category = "Parameter")
 	bool bUseLastKnownLocation = false;
+
+	float MoveElapsedSeconds = 0.0f;
+	float StuckElapsedSeconds = 0.0f;
+	float LostSightElapsedSeconds = 0.0f;
+	FVector LastStuckCheckLocation = FVector::ZeroVector;
+	bool bWasInSight = true;
 };
 
 /** StateTree task that moves the ghost toward its target or a NavMesh location, pausing cleanly if watched. */

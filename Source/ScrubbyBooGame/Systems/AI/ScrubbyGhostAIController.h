@@ -48,6 +48,14 @@ public:
 	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|AI")
 	bool HasLastKnownLocation() const { return bHasLastKnownLocation; }
 
+	/** Returns true if the queued LastKnownLocation came from a loud sound/scream requiring ChaseSpeed. */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|AI")
+	bool HasUrgentLastKnownLocation() const { return bLastKnownLocationIsUrgent; }
+
+	/** Returns current valid target, or scans the sight cone to acquire a visible player immediately. */
+	UFUNCTION(BlueprintCallable, Category = "ScrubbyBoo|AI")
+	AActor* TryAcquireVisiblePlayerTarget();
+
 	/** Returns the last known stimulus location. */
 	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|AI")
 	FVector GetLastKnownLocation() const { return LastKnownLocation; }
@@ -106,6 +114,7 @@ protected:
 	UFUNCTION()
 	void HandleGhostStateChanged(EScrubbyGhostState NewState, EScrubbyGhostState OldState);
 
+	virtual void PreInitializeComponents() override;
 	virtual void OnPossess(APawn* InPawn) override;
 	virtual void OnUnPossess() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;

@@ -265,6 +265,7 @@ private:
 	void ApplyDisabledStateVisuals(bool bDisabled);
 	void ApplyMovementSpeedForState(EScrubbyGhostState InState);
 	void RefreshGazeFreezeVisuals();
+	void HandleStunDurationFinished();
 
 	EScrubbyGhostState CachedPreviousState = EScrubbyGhostState::Idle;
 	bool bCachedGazeFreezeApplied = false;
@@ -274,4 +275,5 @@ private:
 	double StunEndTime = 0.0;
 	TMap<TWeakObjectPtr<AActor>, double> JumpScaredTargets;
 	FTimerHandle DisableAutoAppearTimerHandle;
+	FTimerHandle StunRecoveryTimerHandle;
 };

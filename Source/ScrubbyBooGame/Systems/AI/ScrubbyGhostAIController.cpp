@@ -57,6 +57,17 @@ AScrubbyGhostAIController::AScrubbyGhostAIController()
 	AIPerception->SetDominantSense(UAISense_Sight::StaticClass());
 }
 
+void AScrubbyGhostAIController::PreInitializeComponents()
+{
+	if (!bUseStateTree && StateTreeAI)
+	{
+		StateTreeAI->bWantsInitializeComponent = false;
+		StateTreeAI->SetAutoActivate(false);
+	}
+
+	Super::PreInitializeComponents();
+}
+
 void AScrubbyGhostAIController::OnPossess(APawn* InPawn)
 {
 	Super::OnPossess(InPawn);
@@ -354,6 +365,40 @@ AActor* AScrubbyGhostAIController::FindVisiblePlayerTarget(const AScrubbyGhostCh
 	}
 
 	return BestTarget;
+}
+
+AActor* AScrubbyGhostAIController::TryAcquireVisiblePlayerTarget()
+{
+	if (IsValid(CurrentTarget) && IsValidPlayerTarget(CurrentTarget))
+	{
+		return CurrentTarget;
+	}
+
+	const AScrubbyGhostCharacter* Ghost = GetGhostCharacter();
+	if (!Ghost)
+	{
+		return nullptr;
+	}
+
+	const EScrubbyGhostState CurState = Ghost->GetCurrentGhostState();
+	if (CurState == EScrubbyGhostState::Disabled ||
+		CurState == EScrubbyGhostState::Appear ||
+		CurState == EScrubbyGhostState::Stunned)
+	{
+		return nullptr;
+	}
+
+	if (AActor* Spotted = FindVisiblePlayerTarget(Ghost))
+	{
+		SetCurrentTarget(Spotted);
+		bTargetCurrentlyInSight = true;
+		TargetLostSightTime = -1.0;
+		bLastKnownLocationIsUrgent = false;
+		SetLastKnownLocation(Spotted->GetActorLocation());
+		return Spotted;
+	}
+
+	return nullptr;
 }
 
 void AScrubbyGhostAIController::ConfigurePerceptionFromGhost(const AScrubbyGhostCharacter* InGhost)

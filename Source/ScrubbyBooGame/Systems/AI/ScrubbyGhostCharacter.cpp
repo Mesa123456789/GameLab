@@ -72,6 +72,7 @@ void AScrubbyGhostCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	if (UWorld* World = GetWorld())
 	{
 		World->GetTimerManager().ClearTimer(DisableAutoAppearTimerHandle);
+		World->GetTimerManager().ClearTimer(StunRecoveryTimerHandle);
 	}
 
 	Super::EndPlay(EndPlayReason);
@@ -131,6 +132,7 @@ void AScrubbyGhostCharacter::AppearGhost()
 	if (UWorld* World = GetWorld())
 	{
 		World->GetTimerManager().ClearTimer(DisableAutoAppearTimerHandle);
+		World->GetTimerManager().ClearTimer(StunRecoveryTimerHandle);
 	}
 
 	if (CurrentGhostState == EScrubbyGhostState::Disabled)
@@ -153,6 +155,7 @@ void AScrubbyGhostCharacter::DisableGhost(float OverrideDuration)
 	if (UWorld* World = GetWorld())
 	{
 		World->GetTimerManager().ClearTimer(DisableAutoAppearTimerHandle);
+		World->GetTimerManager().ClearTimer(StunRecoveryTimerHandle);
 		if (EffectiveDuration > 0.0f)
 		{
 			World->GetTimerManager().SetTimer(
@@ -204,15 +207,32 @@ bool AScrubbyGhostCharacter::StunGhost(float OverrideDuration)
 		return false;
 	}
 
-	if (const UWorld* World = GetWorld())
+	if (UWorld* World = GetWorld())
 	{
 		StunEndTime = World->GetTimeSeconds() + EffectiveDuration;
+		World->GetTimerManager().ClearTimer(StunRecoveryTimerHandle);
+		World->GetTimerManager().SetTimer(
+			StunRecoveryTimerHandle,
+			this,
+			&AScrubbyGhostCharacter::HandleStunDurationFinished,
+			EffectiveDuration,
+			false);
 	}
 
 	SetAttackPhase(EScrubbyGhostAttackPhase::None);
 	SetGhostState(EScrubbyGhostState::Stunned);
 	Multicast_OnGhostStunned(EffectiveDuration);
 	return true;
+}
+
+void AScrubbyGhostCharacter::HandleStunDurationFinished()
+{
+	if (!HasAuthority() || CurrentGhostState != EScrubbyGhostState::Stunned)
+	{
+		return;
+	}
+
+	SetGhostState(IsValid(CurrentTarget) ? EScrubbyGhostState::Chasing : EScrubbyGhostState::Roaming);
 }
 
 bool AScrubbyGhostCharacter::CanJumpScareTarget(AActor* TargetPlayer) const

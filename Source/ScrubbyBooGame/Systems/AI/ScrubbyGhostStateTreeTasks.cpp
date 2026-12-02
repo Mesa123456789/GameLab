@@ -4,6 +4,7 @@
 
 #include "GameFramework/CharacterMovementComponent.h"
 #include "Navigation/PathFollowingComponent.h"
+#include "Perception/AIPerceptionComponent.h"
 #include "StateTreeExecutionContext.h"
 #include "Systems/AI/ScrubbyGhostAIController.h"
 #include "Systems/AI/ScrubbyGhostCharacter.h"
@@ -29,7 +30,7 @@ FText FScrubbyGhostStateCondition::GetDescription(const FGuid& ID, FStateTreeDat
 bool FScrubbyGhostHasTargetCondition::TestCondition(FStateTreeExecutionContext& Context) const
 {
 	const FInstanceDataType& Data = Context.GetInstanceData(*this);
-	const bool bHasTarget = Data.Controller && IsValid(Data.Controller->GetCurrentTarget());
+	const bool bHasTarget = Data.Controller && IsValid(Data.Controller->TryAcquireVisiblePlayerTarget());
 	return Data.bInvert ? !bHasTarget : bHasTarget;
 }
 
@@ -206,6 +207,12 @@ EStateTreeRunStatus FScrubbyGhostMoveToTargetOrLocationTask::EnterState(FStateTr
 		return EStateTreeRunStatus::Failed;
 	}
 
+	Data.MoveElapsedSeconds = 0.0f;
+	Data.StuckElapsedSeconds = 0.0f;
+	Data.LostSightElapsedSeconds = 0.0f;
+	Data.LastStuckCheckLocation = Data.Ghost->GetActorLocation();
+	Data.bWasInSight = true;
+
 	Data.Ghost->SetGhostState(Data.bChaseTarget ? EScrubbyGhostState::Chasing : EScrubbyGhostState::Roaming);
 
 	if (!Data.bChaseTarget && Data.bUseLastKnownLocation)
@@ -216,28 +223,64 @@ EStateTreeRunStatus FScrubbyGhostMoveToTargetOrLocationTask::EnterState(FStateTr
 		}
 		if (UCharacterMovementComponent* MoveComp = Data.Ghost->GetCharacterMovement())
 		{
-			MoveComp->MaxWalkSpeed = Data.Ghost->GetInvestigateSpeed();
+			MoveComp->MaxWalkSpeed = Data.Controller->HasUrgentLastKnownLocation()
+				? Data.Ghost->GetChaseSpeed()
+				: Data.Ghost->GetInvestigateSpeed();
 		}
-		Data.Controller->MoveToLocation(Data.Controller->GetLastKnownLocation(), Data.Ghost->GetAcceptanceRadius());
+		const EPathFollowingRequestResult::Type MoveReq =
+			Data.Controller->MoveToLocation(Data.Controller->GetLastKnownLocation(), Data.Ghost->GetAcceptanceRadius());
+		if (MoveReq == EPathFollowingRequestResult::Failed || MoveReq == EPathFollowingRequestResult::AlreadyAtGoal)
+		{
+			Data.Controller->ClearLastKnownLocation();
+			return (MoveReq == EPathFollowingRequestResult::AlreadyAtGoal) ? EStateTreeRunStatus::Succeeded : EStateTreeRunStatus::Failed;
+		}
 		return EStateTreeRunStatus::Running;
 	}
 
 	if (Data.bChaseTarget)
 	{
 		AActor* Target = Data.Controller->GetCurrentTarget();
-		if (!IsValid(Target))
+		if (!IsValid(Target) || !Data.Controller->IsValidPlayerTarget(Target))
 		{
+			Data.Controller->ClearCurrentTarget();
 			return EStateTreeRunStatus::Failed;
+		}
+		Data.Controller->SetFocus(Target);
+		const float DistToTarget = FVector::Dist(Data.Ghost->GetActorLocation(), Target->GetActorLocation());
+		if (!Data.Ghost->IsAttackCooldownReady() && !Data.Ghost->CanJumpScareTarget(Target))
+		{
+			const float StalkDist = Data.Ghost->GetCooldownStalkDistance();
+			if (StalkDist > 0.0f)
+			{
+				if (DistToTarget <= StalkDist)
+				{
+					Data.Controller->StopMovement();
+				}
+				else
+				{
+					Data.Controller->MoveToActor(Target, StalkDist);
+				}
+				return EStateTreeRunStatus::Running;
+			}
 		}
 		Data.Controller->MoveToActor(Target, Data.Ghost->GetAcceptanceRadius());
 		return EStateTreeRunStatus::Running;
 	}
 
-	Data.Controller->MoveToLocation(Data.Destination, Data.Ghost->GetAcceptanceRadius());
+	const EPathFollowingRequestResult::Type MoveReq =
+		Data.Controller->MoveToLocation(Data.Destination, Data.Ghost->GetAcceptanceRadius());
+	if (MoveReq == EPathFollowingRequestResult::Failed)
+	{
+		return EStateTreeRunStatus::Failed;
+	}
+	if (MoveReq == EPathFollowingRequestResult::AlreadyAtGoal)
+	{
+		return EStateTreeRunStatus::Succeeded;
+	}
 	return EStateTreeRunStatus::Running;
 }
 
-EStateTreeRunStatus FScrubbyGhostMoveToTargetOrLocationTask::Tick(FStateTreeExecutionContext& Context, const float /*DeltaTime*/) const
+EStateTreeRunStatus FScrubbyGhostMoveToTargetOrLocationTask::Tick(FStateTreeExecutionContext& Context, const float DeltaTime) const
 {
 	FInstanceDataType& Data = Context.GetInstanceData(*this);
 	if (!Data.Controller || !Data.Ghost)
@@ -248,25 +291,111 @@ EStateTreeRunStatus FScrubbyGhostMoveToTargetOrLocationTask::Tick(FStateTreeExec
 	if (Data.Ghost->ShouldFreezeCurrentState())
 	{
 		Data.Controller->StopMovement();
+		Data.Controller->ClearFocus(EAIFocusPriority::Gameplay);
 		return EStateTreeRunStatus::Running;
 	}
+
+	Data.MoveElapsedSeconds += DeltaTime;
 
 	if (Data.bChaseTarget)
 	{
 		AActor* Target = Data.Controller->GetCurrentTarget();
-		if (!IsValid(Target))
+		if (!IsValid(Target) || !Data.Controller->IsValidPlayerTarget(Target))
 		{
+			Data.Controller->ClearCurrentTarget();
+			Data.Controller->ClearFocus(EAIFocusPriority::Gameplay);
 			return EStateTreeRunStatus::Failed;
 		}
-		if (Data.Controller->GetMoveStatus() != EPathFollowingStatus::Moving)
+
+		const float MaxChase = Data.Ghost->GetMaxChaseDuration();
+		if (MaxChase > 0.0f && Data.MoveElapsedSeconds >= MaxChase)
 		{
-			Data.Controller->MoveToActor(Target, Data.Ghost->GetAcceptanceRadius());
+			Data.Controller->ClearCurrentTarget();
+			Data.Controller->ClearLastKnownLocation();
+			Data.Controller->ClearFocus(EAIFocusPriority::Gameplay);
+			if (UAIPerceptionComponent* Perception = Data.Controller->GetPerceptionComponent())
+			{
+				Perception->ForgetAll();
+			}
+			return EStateTreeRunStatus::Failed;
+		}
+
+		const float DistToTarget = FVector::Dist(Data.Ghost->GetActorLocation(), Target->GetActorLocation());
+		const bool bHasDirectLOS = (DistToTarget <= Data.Ghost->GetLoseSightRadius()) &&
+			Data.Controller->LineOfSightTo(Target, Data.Ghost->GetPawnViewLocation(), true);
+
+		if (bHasDirectLOS)
+		{
+			Data.LostSightElapsedSeconds = 0.0f;
+			Data.bWasInSight = true;
+			Data.Controller->SetLastKnownLocation(Target->GetActorLocation());
+			Data.Controller->SetFocus(Target);
+
+			if (!Data.Ghost->IsAttackCooldownReady() && !Data.Ghost->CanJumpScareTarget(Target))
+			{
+				const float StalkDist = Data.Ghost->GetCooldownStalkDistance();
+				if (StalkDist > 0.0f)
+				{
+					if (DistToTarget <= StalkDist)
+					{
+						Data.Controller->StopMovement();
+					}
+					else if (Data.Controller->GetMoveStatus() != EPathFollowingStatus::Moving)
+					{
+						Data.Controller->MoveToActor(Target, StalkDist);
+					}
+					return EStateTreeRunStatus::Running;
+				}
+			}
+
+			if (Data.Controller->GetMoveStatus() != EPathFollowingStatus::Moving)
+			{
+				Data.Controller->MoveToActor(Target, Data.Ghost->GetAcceptanceRadius());
+			}
+			return EStateTreeRunStatus::Running;
+		}
+
+		if (Data.bWasInSight)
+		{
+			Data.bWasInSight = false;
+			Data.LostSightElapsedSeconds = 0.0f;
+			Data.Controller->ClearFocus(EAIFocusPriority::Gameplay);
+			Data.Controller->MoveToLocation(Data.Controller->GetLastKnownLocation(), Data.Ghost->GetAcceptanceRadius());
+		}
+
+		Data.LostSightElapsedSeconds += DeltaTime;
+		if (Data.LostSightElapsedSeconds >= Data.Ghost->GetLoseSightGraceDuration() ||
+			Data.Controller->GetMoveStatus() == EPathFollowingStatus::Idle)
+		{
+			Data.Controller->ClearCurrentTarget();
+			Data.Controller->ClearFocus(EAIFocusPriority::Gameplay);
+			return EStateTreeRunStatus::Failed;
 		}
 		return EStateTreeRunStatus::Running;
 	}
 
 	if (Data.Controller->GetMoveStatus() == EPathFollowingStatus::Idle)
 	{
+		if (Data.bUseLastKnownLocation)
+		{
+			Data.Controller->ClearLastKnownLocation();
+		}
+		return EStateTreeRunStatus::Succeeded;
+	}
+
+	if (FVector::DistSquared(Data.Ghost->GetActorLocation(), Data.LastStuckCheckLocation) < FMath::Square(25.0f))
+	{
+		Data.StuckElapsedSeconds += DeltaTime;
+	}
+	else
+	{
+		Data.StuckElapsedSeconds = 0.0f;
+		Data.LastStuckCheckLocation = Data.Ghost->GetActorLocation();
+	}
+
+	if (Data.MoveElapsedSeconds >= Data.Ghost->GetMaxRoamMoveDuration() || Data.StuckElapsedSeconds >= 2.0f)
+	{
+		Data.Controller->StopMovement();
 		if (Data.bUseLastKnownLocation)
 		{
 			Data.Controller->ClearLastKnownLocation();
@@ -283,6 +412,10 @@ void FScrubbyGhostMoveToTargetOrLocationTask::ExitState(FStateTreeExecutionConte
 	if (Data.Controller)
 	{
 		Data.Controller->StopMovement();
+		if (Data.bChaseTarget)
+		{
+			Data.Controller->ClearFocus(EAIFocusPriority::Gameplay);
+		}
 	}
 }
 
@@ -443,6 +576,7 @@ EStateTreeRunStatus FScrubbyGhostHoldPositionTask::EnterState(FStateTreeExecutio
 	if (Data.Controller)
 	{
 		Data.Controller->StopMovement();
+		Data.Controller->ClearFocus(EAIFocusPriority::Gameplay);
 		return EStateTreeRunStatus::Running;
 	}
 	return EStateTreeRunStatus::Failed;
