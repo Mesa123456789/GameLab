@@ -4,6 +4,7 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/Character.h"
+#include "Shared/ScrubbyImpactableInterface.h"
 #include "Systems/AI/ScrubbyGhostTypes.h"
 #include "TimerManager.h"
 #include "ScrubbyGhostCharacter.generated.h"
@@ -21,7 +22,7 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnScrubbyGhostFreezeChanged, bool, 
  * Subclass in Blueprint (BP_Ghost_*) and assign a UGhostConfigDataAsset (DA_Ghost_*) for per-ghost tuning.
  */
 UCLASS(Abstract, Blueprintable)
-class SCRUBBYBOOGAME_API AScrubbyGhostCharacter : public ACharacter
+class SCRUBBYBOOGAME_API AScrubbyGhostCharacter : public ACharacter, public IScrubbyImpactableInterface
 {
 	GENERATED_BODY()
 
@@ -75,6 +76,9 @@ public:
 	/** Attempts to stun the ghost (validating current attack phase timing). Returns true if stunned. */
 	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "ScrubbyBoo|AI")
 	bool StunGhost(float OverrideDuration = -1.0f);
+
+	// ~ IScrubbyImpactableInterface
+	virtual bool OnServerToolSwingImpact_Implementation(const FScrubbySwingImpactInfo& ImpactInfo) override;
 
 	/** Returns true if TargetPlayer is eligible for a JumpScare under the configured anti-spam rule. */
 	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|AI")
@@ -200,6 +204,18 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "ScrubbyBoo|AI", meta = (ClampMin = "0.0"))
 	float InitialAppearDelay = 0.0f;
 
+	/** Minimum tool swing speed (cm/s) required to attempt StunGhost() on impact. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|AI", meta = (ClampMin = "50.0", ClampMax = "2000.0"))
+	float GhostBonkMinStunSwingSpeed = 380.0f;
+
+	/** Maximum horizontal knockback speed (cm/s) applied to the ghost when struck by a hard tool swing. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|AI", meta = (ClampMin = "0.0", ClampMax = "1000.0"))
+	float GhostBonkMaxKnockbackSpeed = 360.0f;
+
+	/** Gentle upward hop speed (cm/s) applied to the ghost on a tool swing impact. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|AI", meta = (ClampMin = "0.0", ClampMax = "400.0"))
+	float GhostBonkUpwardHopSpeed = 60.0f;
+
 	/** Replicated high-level ghost state. */
 	UPROPERTY(ReplicatedUsing = OnRep_GhostState, BlueprintReadOnly, Category = "ScrubbyBoo|AI")
 	EScrubbyGhostState CurrentGhostState = EScrubbyGhostState::Idle;
@@ -242,6 +258,10 @@ protected:
 	UFUNCTION(BlueprintImplementableEvent, Category = "ScrubbyBoo|AI")
 	void BP_OnGazeFreezeChanged(bool bIsFrozen);
 
+	/** Cosmetic Blueprint hook fired on all machines when struck by a swung player tool/item. */
+	UFUNCTION(BlueprintImplementableEvent, Category = "ScrubbyBoo|AI")
+	void BP_OnHitByTool(FVector ImpactLocation, float SwingSpeed, bool bWasStunned);
+
 	UFUNCTION()
 	void OnRep_GhostState();
 
@@ -256,6 +276,9 @@ protected:
 
 	UFUNCTION(NetMulticast, Unreliable)
 	void Multicast_OnGhostDisabled(float Duration);
+
+	UFUNCTION(NetMulticast, Unreliable)
+	void Multicast_OnHitByTool(FVector_NetQuantize10 ImpactLocation, float SwingSpeed, bool bWasStunned);
 
 	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;

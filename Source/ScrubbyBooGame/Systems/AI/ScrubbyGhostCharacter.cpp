@@ -401,6 +401,47 @@ void AScrubbyGhostCharacter::Multicast_OnGhostDisabled_Implementation(float Dura
 	BP_OnGhostDisabled(Duration);
 }
 
+void AScrubbyGhostCharacter::Multicast_OnHitByTool_Implementation(FVector_NetQuantize10 ImpactLocation, float SwingSpeed, bool bWasStunned)
+{
+	BP_OnHitByTool(FVector(ImpactLocation), SwingSpeed, bWasStunned);
+}
+
+bool AScrubbyGhostCharacter::OnServerToolSwingImpact_Implementation(const FScrubbySwingImpactInfo& ImpactInfo)
+{
+	if (!HasAuthority())
+	{
+		return false;
+	}
+
+	FVector KnockbackDir = ImpactInfo.SwingVelocity;
+	KnockbackDir.Z = 0.0f;
+	if (KnockbackDir.IsNearlyZero() && IsValid(ImpactInfo.InstigatorPawn))
+	{
+		KnockbackDir = GetActorLocation() - ImpactInfo.InstigatorPawn->GetActorLocation();
+		KnockbackDir.Z = 0.0f;
+	}
+
+	if (KnockbackDir.IsNearlyZero())
+	{
+		KnockbackDir = -GetActorForwardVector();
+		KnockbackDir.Z = 0.0f;
+	}
+	KnockbackDir.Normalize();
+
+	const float SpeedAlpha = FMath::Clamp(ImpactInfo.SwingSpeed / 950.0f, 0.35f, 1.0f);
+	const FVector KnockbackVel = (KnockbackDir * (GhostBonkMaxKnockbackSpeed * SpeedAlpha)) + FVector(0.0f, 0.0f, GhostBonkUpwardHopSpeed);
+	LaunchCharacter(KnockbackVel, false, false);
+
+	bool bWasStunned = false;
+	if (ImpactInfo.SwingSpeed >= GhostBonkMinStunSwingSpeed)
+	{
+		bWasStunned = StunGhost();
+	}
+
+	Multicast_OnHitByTool(ImpactInfo.ImpactLocation, ImpactInfo.SwingSpeed, bWasStunned);
+	return true;
+}
+
 void AScrubbyGhostCharacter::ApplyDisabledStateVisuals(bool bDisabled)
 {
 	SetActorHiddenInGame(bDisabled);

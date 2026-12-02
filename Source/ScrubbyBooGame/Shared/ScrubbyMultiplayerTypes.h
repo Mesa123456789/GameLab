@@ -7,6 +7,7 @@
 #include "ScrubbyMultiplayerTypes.generated.h"
 
 class AActor;
+class APawn;
 class UPrimitiveComponent;
 
 /** Identifies which player hand is performing a grab or IK reach action. */
@@ -34,6 +35,51 @@ enum class EScrubbyDirtType : uint8
 	Stain   UMETA(DisplayName = "Stain"),
 	Cobweb  UMETA(DisplayName = "Cobweb"),
 	Garbage UMETA(DisplayName = "Garbage")
+};
+
+/** High-level category of actor struck by a swung held tool or item. */
+UENUM(BlueprintType)
+enum class EScrubbyImpactTargetKind : uint8
+{
+	Prop  UMETA(DisplayName = "Physics Prop"),
+	Ally  UMETA(DisplayName = "Ally Player"),
+	Enemy UMETA(DisplayName = "Enemy / Ghost"),
+	World UMETA(DisplayName = "World")
+};
+
+/** Server-validated payload describing a swung held-item impact for gameplay reactions and cosmetic VFX/SFX. */
+USTRUCT(BlueprintType)
+struct SCRUBBYBOOGAME_API FScrubbySwingImpactInfo
+{
+	GENERATED_BODY()
+
+	/** The held tool or item that was swung. */
+	UPROPERTY(BlueprintReadOnly, Category = "ScrubbyBoo|Impact")
+	TObjectPtr<AActor> SwungActor = nullptr;
+
+	/** The player pawn swinging the held actor. */
+	UPROPERTY(BlueprintReadOnly, Category = "ScrubbyBoo|Impact")
+	TObjectPtr<APawn> InstigatorPawn = nullptr;
+
+	/** The target actor struck by the swing. */
+	UPROPERTY(BlueprintReadOnly, Category = "ScrubbyBoo|Impact")
+	TObjectPtr<AActor> HitActor = nullptr;
+
+	/** World-space impact location. */
+	UPROPERTY(BlueprintReadOnly, Category = "ScrubbyBoo|Impact")
+	FVector ImpactLocation = FVector::ZeroVector;
+
+	/** World-space swing velocity vector at impact (cm/s). */
+	UPROPERTY(BlueprintReadOnly, Category = "ScrubbyBoo|Impact")
+	FVector SwingVelocity = FVector::ZeroVector;
+
+	/** Scalar swing speed at impact (cm/s). */
+	UPROPERTY(BlueprintReadOnly, Category = "ScrubbyBoo|Impact")
+	float SwingSpeed = 0.0f;
+
+	/** Categorized target type struck by the swing. */
+	UPROPERTY(BlueprintReadOnly, Category = "ScrubbyBoo|Impact")
+	EScrubbyImpactTargetKind TargetKind = EScrubbyImpactTargetKind::Prop;
 };
 
 /** Replicated per-hand grab state synchronized from Server to Owning Client and Simulated Proxies. */

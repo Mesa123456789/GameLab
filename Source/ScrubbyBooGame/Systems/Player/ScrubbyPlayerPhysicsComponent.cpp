@@ -85,6 +85,51 @@ void UScrubbyPlayerPhysicsComponent::ReinitializeUpperBodyPhysics()
 	InitializeUpperBodyPhysics();
 }
 
+void UScrubbyPlayerPhysicsComponent::ApplyUpperBodyBonkImpulse(FVector WorldImpulseVelocity, float FlopBoostDuration)
+{
+	ACharacter* OwnerChar = Cast<ACharacter>(GetOwner());
+	USkeletalMeshComponent* Mesh = OwnerChar ? OwnerChar->GetMesh() : nullptr;
+	if (!IsValid(OwnerChar) || !IsValid(Mesh))
+	{
+		return;
+	}
+
+	if (!bHasInitializedPhysics)
+	{
+		InitializeUpperBodyPhysics();
+	}
+
+	BonkFlopRemaining = FMath::Max(BonkFlopRemaining, FMath::Max(FlopBoostDuration, 0.05f));
+	SpikeDampRemaining = 0.0f;
+	CurrentFlopAlpha = 1.0f;
+
+	FVector ClampedVel = WorldImpulseVelocity;
+	if (ClampedVel.SizeSquared() > FMath::Square(MaxBonkHeadLinearSpeed))
+	{
+		ClampedVel = ClampedVel.GetSafeNormal() * MaxBonkHeadLinearSpeed;
+	}
+
+	const FVector VelDir = ClampedVel.GetSafeNormal();
+	const FVector SpinAxis = FVector::CrossProduct(FVector::UpVector, VelDir).GetSafeNormal();
+	const float AngSpeedDeg = FMath::Min(ClampedVel.Size() * 1.15f, MaxBonkHeadAngularSpeedDeg);
+	const FVector AngVelDeg = SpinAxis.IsNearlyZero() ? FVector::ZeroVector : (SpinAxis * AngSpeedDeg);
+
+	if (!HeadBoneName.IsNone() && Mesh->IsSimulatingPhysics(HeadBoneName))
+	{
+		Mesh->SetPhysicsLinearVelocity(ClampedVel, true, HeadBoneName);
+		if (!AngVelDeg.IsNearlyZero())
+		{
+			Mesh->SetPhysicsAngularVelocityInDegrees(AngVelDeg, true, HeadBoneName);
+		}
+	}
+
+	static const FName Spine05Name(TEXT("spine_05"));
+	if (Mesh->IsSimulatingPhysics(Spine05Name))
+	{
+		Mesh->SetPhysicsLinearVelocity(ClampedVel * 0.55f, true, Spine05Name);
+	}
+}
+
 void UScrubbyPlayerPhysicsComponent::InitializeUpperBodyPhysics()
 {
 	ACharacter* OwnerChar = Cast<ACharacter>(GetOwner());
@@ -174,14 +219,23 @@ void UScrubbyPlayerPhysicsComponent::UpdateDynamicUpperBodyPhysics(ACharacter* O
 	const UCharacterMovementComponent* MoveComp = OwnerChar->GetCharacterMovement();
 	const bool bIsFalling = MoveComp && MoveComp->IsFalling();
 	const bool bIsFastTurning = FMath::Abs(YawRateDegPerSec) >= FastTurnRateThreshold;
-	const bool bShouldFlop = (Speed2D >= IdleSpeedThreshold) || bIsFalling || bIsFastTurning;
 
-	const float TargetFlop = bShouldFlop ? 1.0f : 0.0f;
-	const float InterpSpeed = bShouldFlop ? ReleaseToFlopSpeed : RecoverToUprightSpeed;
-	CurrentFlopAlpha = FMath::FInterpTo(CurrentFlopAlpha, TargetFlop, DeltaTime, InterpSpeed);
+	if (BonkFlopRemaining > 0.0f)
+	{
+		BonkFlopRemaining = FMath::Max(0.0f, BonkFlopRemaining - DeltaTime);
+		CurrentFlopAlpha = 1.0f;
+		SpikeDampRemaining = 0.0f;
+	}
+	else
+	{
+		const bool bShouldFlop = (Speed2D >= IdleSpeedThreshold) || bIsFalling || bIsFastTurning;
+		const float TargetFlop = bShouldFlop ? 1.0f : 0.0f;
+		const float InterpSpeed = bShouldFlop ? ReleaseToFlopSpeed : RecoverToUprightSpeed;
+		CurrentFlopAlpha = FMath::FInterpTo(CurrentFlopAlpha, TargetFlop, DeltaTime, InterpSpeed);
+	}
 
 	float EffectiveWeight = FMath::Lerp(IdleUpperBodyPhysicsWeight, MovingUpperBodyPhysicsWeight, CurrentFlopAlpha);
-	if (SpikeDampRemaining > 0.0f)
+	if (SpikeDampRemaining > 0.0f && BonkFlopRemaining <= 0.0f)
 	{
 		EffectiveWeight *= 0.5f;
 		ApplySpikeDamping(Mesh);

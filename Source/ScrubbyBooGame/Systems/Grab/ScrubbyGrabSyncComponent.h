@@ -18,6 +18,7 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnScrubbyLocalPlayerReady, APlayerC
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnScrubbyHandStateChanged, EScrubbyHandSide, Hand, const FScrubbyHandSyncState&, NewState);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnScrubbyScrubbingChanged, bool, bNewScrubbing);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FOnScrubbyGrabRejected, EScrubbyHandSide, Hand, AActor*, TargetActor, const FString&, Reason);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnScrubbyHeldItemImpact, const FScrubbySwingImpactInfo&, ImpactInfo);
 
 /**
  * Replicated component owned by AScrubbyPlayerBase (or attached to BP_PlayerFoundation) to synchronize
@@ -52,6 +53,10 @@ public:
 	/** Fires on the owning client if the server rejects a grab request (e.g., locked by another player or out of reach). */
 	UPROPERTY(BlueprintAssignable, Category = "ScrubbyBoo|Grab")
 	FOnScrubbyGrabRejected OnGrabRejected;
+
+	/** Fires on Server and all Clients whenever a swung held tool/item strikes a teammate, ghost, or physics prop. */
+	UPROPERTY(BlueprintAssignable, Category = "ScrubbyBoo|Grab")
+	FOnScrubbyHeldItemImpact OnHeldItemImpact;
 
 	/** Owning client / Blueprint entry point to request grabbing TargetActor with the specified hand. */
 	UFUNCTION(BlueprintCallable, Category = "ScrubbyBoo|Grab")
@@ -147,6 +152,10 @@ public:
 	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|Grab")
 	bool IsLocalSetupReady() const { return bLocalSetupReady; }
 
+	/** Pulls a desired world-space held location back slightly if it pokes into another player's capsule. */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|Grab")
+	FVector ComputeSafeHeldLocation(FVector DesiredWorldLocation, AActor* HeldActor = nullptr, float ProbeRadius = 16.0f) const;
+
 protected:
 	/** Maximum server-validated reach distance (cm) from player pawn to target component/actor (includes latency buffer). */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab", meta = (ClampMin = "50.0", ClampMax = "600.0"))
@@ -224,6 +233,66 @@ protected:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab")
 	bool bTipUprightTallPropsOnDrop = true;
 
+	/** When true, fast swings of held QueryOnly tools/items dispatch bonk impacts against teammates, ghosts, and physics props on the server. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab")
+	bool bEnableHeldSwingImpacts = true;
+
+	/** Minimum tip swing speed (cm/s) required before a held item triggers a swing impact. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab", meta = (ClampMin = "50.0", ClampMax = "2000.0"))
+	float SwingImpactMinSpeed = 260.0f;
+
+	/** Tip swing speed (cm/s) that maps to maximum prop/bonk impulse. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab", meta = (ClampMin = "150.0", ClampMax = "4000.0"))
+	float SwingImpactMaxSpeed = 1000.0f;
+
+	/** Per-target cooldown (seconds) between repeated swing impacts from this player. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab", meta = (ClampMin = "0.05", ClampMax = "2.0"))
+	float SwingImpactCooldownSeconds = 0.35f;
+
+	/** Brief grace period (seconds) after grabbing before swing impacts start checking (prevents pickup snap bonks). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float SwingGraceAfterGrabSeconds = 0.15f;
+
+	/** Sphere sweep radius (cm) used around the held item tip when detecting swing impacts. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab", meta = (ClampMin = "5.0", ClampMax = "60.0"))
+	float SwingSweepRadius = 22.0f;
+
+	/** Minimum velocity change (cm/s) imparted when batting a loose physics prop. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab", meta = (ClampMin = "0.0", ClampMax = "1000.0"))
+	float PropBonkMinDeltaSpeed = 180.0f;
+
+	/** Maximum velocity change (cm/s) imparted when batting a loose physics prop. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab", meta = (ClampMin = "0.0", ClampMax = "1500.0"))
+	float PropBonkMaxDeltaSpeed = 480.0f;
+
+	/** Hard post-hit linear speed clamp (cm/s) on batted physics props so they never launch into orbit. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab", meta = (ClampMin = "50.0", ClampMax = "2000.0"))
+	float MaxPropPostHitSpeed = 650.0f;
+
+	/** When true, swing impacts report a hearing noise event so loud bonks attract nearby ghosts. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab")
+	bool bEmitNoiseOnSwingImpact = true;
+
+	/** Maximum hearing loudness emitted on full-speed swing impacts. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab", meta = (ClampMin = "0.0", ClampMax = "5.0"))
+	float SwingImpactNoiseLoudness = 0.85f;
+
+	/** Maximum range (cm) of the hearing noise emitted on swing impacts. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab", meta = (ClampMin = "0.0", ClampMax = "5000.0"))
+	float SwingImpactNoiseMaxRange = 1400.0f;
+
+	/** When true, pulls held item transforms back slightly if they poke straight into another player's capsule. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab")
+	bool bPreventHeldClipIntoOtherPawns = true;
+
+	/** Sphere probe radius (cm) used for slow-poke pawn capsule anti-clip pullback. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab", meta = (ClampMin = "4.0", ClampMax = "40.0"))
+	float HeldPawnPullbackRadius = 16.0f;
+
+	/** Extra pullback clearance (cm) kept between a held item and another player's capsule. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab", meta = (ClampMin = "0.0", ClampMax = "40.0"))
+	float HeldPawnPullbackMargin = 10.0f;
+
 	/** Replicated state for the player's left hand. */
 	UPROPERTY(ReplicatedUsing = OnRep_LeftHandState, BlueprintReadOnly, Category = "ScrubbyBoo|Grab")
 	FScrubbyHandSyncState LeftHandState;
@@ -276,6 +345,9 @@ protected:
 	UFUNCTION(Client, Unreliable)
 	void Client_NotifyGrabRejected(EScrubbyHandSide Hand, AActor* TargetActor, const FString& Reason);
 
+	UFUNCTION(NetMulticast, Unreliable)
+	void Multicast_OnHeldItemImpact(AActor* SwungActor, AActor* HitActor, FVector_NetQuantize10 ImpactLocation, FVector_NetQuantize10 SwingVelocity, float SwingSpeed, EScrubbyImpactTargetKind TargetKind);
+
 private:
 	void TryInitializeLocalPlayer();
 	FScrubbyHandSyncState& GetMutableHandState(EScrubbyHandSide Hand);
@@ -286,6 +358,7 @@ private:
 	bool IsOwnerLocallyControlled() const;
 	APawn* GetOwnerPawn() const;
 	static UObject* FindGrabbableInterfaceObject(AActor* TargetActor);
+	static UObject* FindImpactableInterfaceObject(AActor* TargetActor);
 	static UPrimitiveComponent* FindPhysicsPrimitive(AActor* TargetActor, UPrimitiveComponent* PreferredComponent);
 	static bool ShouldDriveTransformForMode(EScrubbyHoldMode Mode);
 
@@ -306,6 +379,9 @@ private:
 	void SyncHostHeldActorTransformsToRemoteAim();
 	void UpdateRemoteObservedHeldActors(float DeltaTime);
 	void ApplyServerDrivenTransform(AActor* HeldActor, const FVector& TargetLoc, const FRotator& TargetRot, float DeltaTime) const;
+	void UpdateServerHeldSwingImpacts(float DeltaTime);
+	void ResetSwingTrackingForHand(EScrubbyHandSide Hand);
+	static FVector ComputeHeldSwingTipLocation(AActor* HeldActor, const APawn* OwnerPawn);
 	void NotifyHeldToolsScrubInput(bool bScrubHeld) const;
 
 	UPROPERTY(Transient)
@@ -368,4 +444,16 @@ private:
 	FVector LastValidRightIKLoc = FVector::ZeroVector;
 	FRotator LastValidRightIKRot = FRotator::ZeroRotator;
 	double LastValidRightIKTime = -1.0;
+
+	TWeakObjectPtr<AActor> PrevLeftSwingActor;
+	FVector PrevLeftSwingTipLocation = FVector::ZeroVector;
+	double LeftSwingStartTime = -1.0;
+	bool bHasPrevLeftSwingTip = false;
+
+	TWeakObjectPtr<AActor> PrevRightSwingActor;
+	FVector PrevRightSwingTipLocation = FVector::ZeroVector;
+	double RightSwingStartTime = -1.0;
+	bool bHasPrevRightSwingTip = false;
+
+	TMap<TWeakObjectPtr<AActor>, double> RecentSwingHitTimes;
 };

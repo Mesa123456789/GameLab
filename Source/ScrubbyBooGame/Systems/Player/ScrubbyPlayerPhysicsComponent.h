@@ -58,6 +58,10 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "ScrubbyBoo|PlayerPhysics")
 	void ReinitializeUpperBodyPhysics();
 
+	/** Applies a clamped comical physics whiplash impulse to the head & upper spine (e.g., when bonked by a teammate's mop). */
+	UFUNCTION(BlueprintCallable, Category = "ScrubbyBoo|PlayerPhysics")
+	void ApplyUpperBodyBonkImpulse(FVector WorldImpulseVelocity, float FlopBoostDuration = 0.45f);
+
 protected:
 	/** When true, manages upper-body spine/head physical animation drives, blend weights, and crouch damping. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|PlayerPhysics")
@@ -171,6 +175,14 @@ protected:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|PlayerPhysics", meta = (ClampMin = "10.0", ClampMax = "720.0"))
 	float DampedMaxAngularSpeedDeg = 90.0f;
 
+	/** Maximum linear head whiplash velocity (cm/s) applied when bonked by a teammate's tool. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|PlayerPhysics", meta = (ClampMin = "50.0", ClampMax = "800.0"))
+	float MaxBonkHeadLinearSpeed = 340.0f;
+
+	/** Maximum angular head whiplash speed (deg/s) applied when bonked by a teammate's tool. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|PlayerPhysics", meta = (ClampMin = "30.0", ClampMax = "1080.0"))
+	float MaxBonkHeadAngularSpeedDeg = 420.0f;
+
 private:
 	void InitializeUpperBodyPhysics();
 	void UpdateHeadLook(ACharacter* OwnerChar, USkeletalMeshComponent* Mesh, float DeltaTime, float YawRateDegPerSec);
@@ -192,4 +204,5 @@ private:
 	float CurrentFlopAlpha = 0.0f;
 	float CurrentUpperBodyPhysicsWeight = 0.22f;
 	float SpikeDampRemaining = 0.0f;
+	float BonkFlopRemaining = 0.0f;
 };
