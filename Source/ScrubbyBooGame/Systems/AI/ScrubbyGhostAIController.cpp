@@ -62,7 +62,7 @@ void AScrubbyGhostAIController::PreInitializeComponents()
 	if (!bUseStateTree && StateTreeAI)
 	{
 		StateTreeAI->bWantsInitializeComponent = false;
-		StateTreeAI->SetAutoActivate(false);
+		StateTreeAI->bAutoActivate = false;
 	}
 
 	Super::PreInitializeComponents();
