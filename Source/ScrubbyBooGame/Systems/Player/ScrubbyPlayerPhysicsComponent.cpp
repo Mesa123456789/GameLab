@@ -1,0 +1,267 @@
+// Copyright Epic Games, Inc. All Rights Reserved.
+
+#include "Systems/Player/ScrubbyPlayerPhysicsComponent.h"
+
+#include "Components/SkeletalMeshComponent.h"
+#include "Engine/EngineTypes.h"
+#include "GameFramework/Character.h"
+#include "GameFramework/CharacterMovementComponent.h"
+#include "PhysicsEngine/BodyInstance.h"
+#include "PhysicsEngine/PhysicalAnimationComponent.h"
+#include "Systems/Grab/ScrubbyGrabSyncComponent.h"
+
+UScrubbyPlayerPhysicsComponent::UScrubbyPlayerPhysicsComponent()
+{
+	PrimaryComponentTick.bCanEverTick = true;
+	PrimaryComponentTick.TickGroup = TG_PrePhysics;
+
+	UpperBodyDynamicBones = {
+		FName(TEXT("spine_01")),
+		FName(TEXT("spine_03")),
+		FName(TEXT("spine_05")),
+		FName(TEXT("head"))
+	};
+
+	DampableUpperBodyBones = {
+		FName(TEXT("spine_01")),
+		FName(TEXT("spine_03")),
+		FName(TEXT("spine_05")),
+		FName(TEXT("head")),
+		FName(TEXT("upperarm_l")),
+		FName(TEXT("upperarm_r")),
+		FName(TEXT("hand_l")),
+		FName(TEXT("hand_r"))
+	};
+}
+
+void UScrubbyPlayerPhysicsComponent::BeginPlay()
+{
+	Super::BeginPlay();
+
+	if (const AActor* OwnerActor = GetOwner())
+	{
+		PrevActorLocation = OwnerActor->GetActorLocation();
+		PrevActorYaw = OwnerActor->GetActorRotation().Yaw;
+	}
+}
+
+void UScrubbyPlayerPhysicsComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
+{
+	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
+
+	ACharacter* OwnerChar = Cast<ACharacter>(GetOwner());
+	USkeletalMeshComponent* Mesh = OwnerChar ? OwnerChar->GetMesh() : nullptr;
+	if (!IsValid(OwnerChar) || !IsValid(Mesh))
+	{
+		return;
+	}
+
+	if (!bHasInitializedPhysics)
+	{
+		InitializeUpperBodyPhysics();
+	}
+
+	const FVector CurrentLoc = OwnerChar->GetActorLocation();
+	const float CurrentYaw = OwnerChar->GetActorRotation().Yaw;
+	const float SafeDeltaTime = FMath::Max(DeltaTime, 1.0e-4f);
+	const float YawDelta = FMath::FindDeltaAngleDegrees(PrevActorYaw, CurrentYaw);
+	const float YawRateDegPerSec = YawDelta / SafeDeltaTime;
+
+	UpdateHeadLook(OwnerChar, Mesh, DeltaTime, YawRateDegPerSec);
+
+	if (bManageUpperBodyPhysics)
+	{
+		UpdateDynamicUpperBodyPhysics(OwnerChar, Mesh, DeltaTime, YawRateDegPerSec);
+	}
+
+	PrevActorLocation = CurrentLoc;
+	PrevActorYaw = CurrentYaw;
+	bPrevIsCrouched = OwnerChar->bIsCrouched;
+}
+
+void UScrubbyPlayerPhysicsComponent::ReinitializeUpperBodyPhysics()
+{
+	bHasInitializedPhysics = false;
+	InitializeUpperBodyPhysics();
+}
+
+void UScrubbyPlayerPhysicsComponent::InitializeUpperBodyPhysics()
+{
+	ACharacter* OwnerChar = Cast<ACharacter>(GetOwner());
+	USkeletalMeshComponent* Mesh = OwnerChar ? OwnerChar->GetMesh() : nullptr;
+	if (!IsValid(OwnerChar) || !IsValid(Mesh))
+	{
+		return;
+	}
+
+	bHasInitializedPhysics = true;
+	PrevActorLocation = OwnerChar->GetActorLocation();
+	PrevActorYaw = OwnerChar->GetActorRotation().Yaw;
+	bPrevIsCrouched = OwnerChar->bIsCrouched;
+
+	CachedGrabSyncComp = OwnerChar->FindComponentByClass<UScrubbyGrabSyncComponent>();
+	CachedPhysicalAnimComp = OwnerChar->FindComponentByClass<UPhysicalAnimationComponent>();
+	if (UPhysicalAnimationComponent* PhysAnim = CachedPhysicalAnimComp.Get())
+	{
+		PhysAnim->SetSkeletalMeshComponent(Mesh);
+	}
+
+	// Enforce lightweight head mass on Server, Owning Client, and all Simulated Proxies
+	// so the PhysicsAsset's default heavy head never crushes the spine sideways.
+	if (!HeadBoneName.IsNone())
+	{
+		Mesh->SetMassOverrideInKg(HeadBoneName, HeadMassKg, true);
+	}
+
+	// Keep physical limbs/head isolated from props, walls, and pawns so only the Capsule collides cleanly.
+	if (bIsolateMeshPhysicsCollision)
+	{
+		Mesh->SetCollisionResponseToChannel(ECC_WorldStatic, ECR_Ignore);
+		Mesh->SetCollisionResponseToChannel(ECC_WorldDynamic, ECR_Ignore);
+		Mesh->SetCollisionResponseToChannel(ECC_PhysicsBody, ECR_Ignore);
+		Mesh->SetCollisionResponseToChannel(ECC_Pawn, ECR_Ignore);
+	}
+}
+
+void UScrubbyPlayerPhysicsComponent::UpdateHeadLook(ACharacter* OwnerChar, USkeletalMeshComponent* Mesh, float DeltaTime, float YawRateDegPerSec)
+{
+	float TargetPitch = FRotator::NormalizeAxis(OwnerChar->GetBaseAimRotation().Pitch);
+	if (!OwnerChar->IsLocallyControlled() && !OwnerChar->HasAuthority())
+	{
+		// Fallback to GrabSyncComponent's smooth aim pitch if RemoteViewPitch is not yet populated.
+		if (const UScrubbyGrabSyncComponent* GrabSync = CachedGrabSyncComp.Get())
+		{
+			if (FMath::IsNearlyZero(TargetPitch))
+			{
+				TargetPitch = GrabSync->GetSmoothedRemoteAimPitch();
+			}
+		}
+	}
+
+	TargetPitch = FMath::Clamp(TargetPitch, -MaxHeadPitchDegrees, MaxHeadPitchDegrees);
+	const float TargetYawLag = FMath::Clamp(-YawRateDegPerSec * HeadYawLagScale, -MaxHeadYawLagDegrees, MaxHeadYawLagDegrees);
+
+	SmoothedHeadAimPitch = FMath::FInterpTo(SmoothedHeadAimPitch, TargetPitch, DeltaTime, HeadLookInterpSpeed);
+	SmoothedHeadTurnYaw = FMath::FInterpTo(SmoothedHeadTurnYaw, TargetYawLag, DeltaTime, HeadLookInterpSpeed);
+
+	// Express the desired Actor-space look delta in Mesh Component Space so Transform (Modify) Bone
+	// works regardless of mesh relative rotation (e.g., Yaw -90 on MainCha).
+	const FQuat MeshRelQuat = Mesh->GetRelativeRotation().Quaternion();
+	const FQuat ActorDeltaQuat = FRotator(SmoothedHeadAimPitch, SmoothedHeadTurnYaw, 0.0f).Quaternion();
+	const FQuat CompSpaceDeltaQuat = MeshRelQuat.Inverse() * ActorDeltaQuat * MeshRelQuat;
+	SmoothedHeadLookRotation = CompSpaceDeltaQuat.Rotator();
+}
+
+void UScrubbyPlayerPhysicsComponent::UpdateDynamicUpperBodyPhysics(ACharacter* OwnerChar, USkeletalMeshComponent* Mesh, float DeltaTime, float YawRateDegPerSec)
+{
+	// Detect crouch transitions and remote network snaps so pelvis drops/teleports do not launch upper-body bones.
+	if (OwnerChar->bIsCrouched != bPrevIsCrouched)
+	{
+		SpikeDampRemaining = FMath::Max(SpikeDampRemaining, CrouchDampDuration);
+	}
+
+	if (!OwnerChar->IsLocallyControlled() && !OwnerChar->HasAuthority())
+	{
+		const float ActualStepDist = FVector::Dist(PrevActorLocation, OwnerChar->GetActorLocation());
+		const float ExpectedMaxDist = OwnerChar->GetVelocity().Size() * FMath::Max(DeltaTime, 0.0f) + ProxySnapDistanceThreshold;
+		if (ActualStepDist > ExpectedMaxDist)
+		{
+			SpikeDampRemaining = FMath::Max(SpikeDampRemaining, 0.08f);
+		}
+	}
+
+	const float Speed2D = OwnerChar->GetVelocity().Size2D();
+	const UCharacterMovementComponent* MoveComp = OwnerChar->GetCharacterMovement();
+	const bool bIsFalling = MoveComp && MoveComp->IsFalling();
+	const bool bIsFastTurning = FMath::Abs(YawRateDegPerSec) >= FastTurnRateThreshold;
+	const bool bShouldFlop = (Speed2D >= IdleSpeedThreshold) || bIsFalling || bIsFastTurning;
+
+	const float TargetFlop = bShouldFlop ? 1.0f : 0.0f;
+	const float InterpSpeed = bShouldFlop ? ReleaseToFlopSpeed : RecoverToUprightSpeed;
+	CurrentFlopAlpha = FMath::FInterpTo(CurrentFlopAlpha, TargetFlop, DeltaTime, InterpSpeed);
+
+	float EffectiveWeight = FMath::Lerp(IdleUpperBodyPhysicsWeight, MovingUpperBodyPhysicsWeight, CurrentFlopAlpha);
+	if (SpikeDampRemaining > 0.0f)
+	{
+		EffectiveWeight *= 0.5f;
+		ApplySpikeDamping(Mesh);
+		SpikeDampRemaining = FMath::Max(0.0f, SpikeDampRemaining - DeltaTime);
+	}
+
+	CurrentUpperBodyPhysicsWeight = FMath::Clamp(EffectiveWeight, 0.0f, 1.0f);
+
+	UPhysicalAnimationComponent* PhysAnim = CachedPhysicalAnimComp.Get();
+	if (!PhysAnim)
+	{
+		PhysAnim = OwnerChar->FindComponentByClass<UPhysicalAnimationComponent>();
+		CachedPhysicalAnimComp = PhysAnim;
+		if (PhysAnim)
+		{
+			PhysAnim->SetSkeletalMeshComponent(Mesh);
+		}
+	}
+
+	FPhysicalAnimationData SpineData;
+	SpineData.bIsLocalSimulation = true;
+	SpineData.OrientationStrength = FMath::Lerp(IdleSpineOrientationStrength, MovingSpineOrientationStrength, CurrentFlopAlpha);
+	SpineData.AngularVelocityStrength = FMath::Lerp(IdleSpineAngularVelocityStrength, MovingSpineAngularVelocityStrength, CurrentFlopAlpha);
+	SpineData.PositionStrength = 0.0f;
+	SpineData.VelocityStrength = 0.0f;
+	SpineData.MaxLinearForce = 0.0f;
+	SpineData.MaxAngularForce = 0.0f;
+
+	FPhysicalAnimationData HeadData;
+	HeadData.bIsLocalSimulation = true;
+	HeadData.OrientationStrength = FMath::Lerp(IdleHeadOrientationStrength, MovingHeadOrientationStrength, CurrentFlopAlpha);
+	HeadData.AngularVelocityStrength = FMath::Lerp(IdleHeadAngularVelocityStrength, MovingHeadAngularVelocityStrength, CurrentFlopAlpha);
+	HeadData.PositionStrength = 0.0f;
+	HeadData.VelocityStrength = 0.0f;
+	HeadData.MaxLinearForce = 0.0f;
+	HeadData.MaxAngularForce = 0.0f;
+
+	// Only adjust spine_01..spine_05 and head so arm/hand physics remain solely controlled by ABP_PlayerGrabIK::SetGrabArmPhysics.
+	for (const FName& BoneName : UpperBodyDynamicBones)
+	{
+		if (BoneName.IsNone())
+		{
+			continue;
+		}
+
+		if (PhysAnim)
+		{
+			const FPhysicalAnimationData& DataToApply = (BoneName == HeadBoneName) ? HeadData : SpineData;
+			PhysAnim->ApplyPhysicalAnimationSettings(BoneName, DataToApply);
+		}
+
+		if (Mesh->IsSimulatingPhysics(BoneName))
+		{
+			if (FBodyInstance* Body = Mesh->GetBodyInstance(BoneName))
+			{
+				Body->PhysicsBlendWeight = CurrentUpperBodyPhysicsWeight;
+			}
+		}
+	}
+}
+
+void UScrubbyPlayerPhysicsComponent::ApplySpikeDamping(USkeletalMeshComponent* Mesh) const
+{
+	for (const FName& BoneName : DampableUpperBodyBones)
+	{
+		if (BoneName.IsNone() || !Mesh->IsSimulatingPhysics(BoneName))
+		{
+			continue;
+		}
+
+		const FVector LinVel = Mesh->GetPhysicsLinearVelocity(BoneName);
+		if (LinVel.SizeSquared() > FMath::Square(DampedMaxLinearSpeed))
+		{
+			Mesh->SetPhysicsLinearVelocity(LinVel.GetSafeNormal() * DampedMaxLinearSpeed, false, BoneName);
+		}
+
+		const FVector AngVelDeg = Mesh->GetPhysicsAngularVelocityInDegrees(BoneName);
+		if (AngVelDeg.SizeSquared() > FMath::Square(DampedMaxAngularSpeedDeg))
+		{
+			Mesh->SetPhysicsAngularVelocityInDegrees(AngVelDeg.GetSafeNormal() * DampedMaxAngularSpeedDeg, false, BoneName);
+		}
+	}
+}

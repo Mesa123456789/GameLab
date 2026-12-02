@@ -204,6 +204,26 @@ protected:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab", meta = (ClampMin = "1.0"))
 	float ServerPhysicsHandleLinearDamping = 200.0f;
 
+	/** Brief grace window (seconds) holding remote arm IK pose across transient packet jitter so SetGrabArmPhysics does not flicker. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab", meta = (ClampMin = "0.0", ClampMax = "0.5"))
+	float RemoteIKReleaseGraceSeconds = 0.08f;
+
+	/** Fraction of owner pawn velocity inherited by a released physics prop so tossing garbage into the bin feels natural. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float DropInheritedVelocityScale = 0.4f;
+
+	/** Maximum inherited release speed (cm/s) applied to dropped physics props on the server. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab", meta = (ClampMin = "0.0", ClampMax = "800.0"))
+	float MaxDropInheritedSpeed = 250.0f;
+
+	/** When true, pulls held actors clear of blocking walls/floors before re-enabling physics on server release. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab")
+	bool bPreventDropWallPenetration = true;
+
+	/** When true, gives tall thin props (e.g., BP_Mop / BP_CobwebBroom) a gentle nudge if dropped nearly upright so they do not balance vertically. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab")
+	bool bTipUprightTallPropsOnDrop = true;
+
 	/** Replicated state for the player's left hand. */
 	UPROPERTY(ReplicatedUsing = OnRep_LeftHandState, BlueprintReadOnly, Category = "ScrubbyBoo|Grab")
 	FScrubbyHandSyncState LeftHandState;
@@ -273,7 +293,9 @@ private:
 	void ClearServerActorTarget(EScrubbyHandSide Hand);
 	void SyncHeldActorPhysicsForHand(EScrubbyHandSide Hand, const FScrubbyHandSyncState& NewState);
 	void RestorePhysicsForReleasedActor(AActor* ReleasedActor, UPrimitiveComponent* ReleasedComponent);
+	void ResolveDropWallPenetration(AActor* ReleasedActor, const APawn* OwnerPawn) const;
 	void CleanupAllTrackedPhysics();
+	void UpdateRemoteIKCacheForHand(EScrubbyHandSide Hand, double CurrentTime);
 
 	UPhysicsHandleComponent* EnsureServerPhysicsHandle(EScrubbyHandSide Hand);
 	UPhysicsHandleComponent* GetServerPhysicsHandle(EScrubbyHandSide Hand) const;
@@ -338,4 +360,12 @@ private:
 	FVector SmoothedRightHeldActorLoc = FVector::ZeroVector;
 	FRotator SmoothedRightHeldActorRot = FRotator::ZeroRotator;
 	bool bPrevSmoothedHasRightActor = false;
+
+	FVector LastValidLeftIKLoc = FVector::ZeroVector;
+	FRotator LastValidLeftIKRot = FRotator::ZeroRotator;
+	double LastValidLeftIKTime = -1.0;
+
+	FVector LastValidRightIKLoc = FVector::ZeroVector;
+	FRotator LastValidRightIKRot = FRotator::ZeroRotator;
+	double LastValidRightIKTime = -1.0;
 };

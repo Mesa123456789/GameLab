@@ -123,6 +123,13 @@ void UScrubbyGrabSyncComponent::TickComponent(float DeltaTime, ELevelTick TickTy
 		{
 			UpdateRemoteObservedHeldActors(DeltaTime);
 		}
+
+		if (const UWorld* World = GetWorld())
+		{
+			const double Now = World->GetTimeSeconds();
+			UpdateRemoteIKCacheForHand(EScrubbyHandSide::Left, Now);
+			UpdateRemoteIKCacheForHand(EScrubbyHandSide::Right, Now);
+		}
 	}
 }
 
@@ -401,6 +408,19 @@ bool UScrubbyGrabSyncComponent::GetHandIKContact(EScrubbyHandSide Hand, FVector&
 	const FScrubbyHandSyncState& State = GetConstHandState(Hand);
 	if (!State.bIsReaching && !State.IsHolding())
 	{
+		if (!IsOwnerLocallyControlled() && RemoteIKReleaseGraceSeconds > 0.0f)
+		{
+			if (const UWorld* World = GetWorld())
+			{
+				const double LastTime = (Hand == EScrubbyHandSide::Left) ? LastValidLeftIKTime : LastValidRightIKTime;
+				if (LastTime >= 0.0 && (World->GetTimeSeconds() - LastTime) <= static_cast<double>(RemoteIKReleaseGraceSeconds))
+				{
+					OutWorldLocation = (Hand == EScrubbyHandSide::Left) ? LastValidLeftIKLoc : LastValidRightIKLoc;
+					OutWorldRotation = (Hand == EScrubbyHandSide::Left) ? LastValidLeftIKRot : LastValidRightIKRot;
+					return true;
+				}
+			}
+		}
 		return false;
 	}
 
@@ -1127,6 +1147,7 @@ void UScrubbyGrabSyncComponent::SyncHeldActorPhysicsForHand(EScrubbyHandSide Han
 	{
 		AActor* HeldActor = NewState.HeldActor.Get();
 		AActor* OwnerActor = GetOwner();
+		const bool bHasGrabbableInterface = (FindGrabbableInterfaceObject(HeldActor) != nullptr);
 
 		for (UActorComponent* Comp : HeldActor->GetComponents())
 		{
@@ -1136,12 +1157,16 @@ void UScrubbyGrabSyncComponent::SyncHeldActorPhysicsForHand(EScrubbyHandSide Han
 				continue;
 			}
 
+			const bool bIsMovableRoot = (Prim == HeldActor->GetRootComponent()) && (Prim->Mobility == EComponentMobility::Movable);
 			const TWeakObjectPtr<UPrimitiveComponent> WeakPrim(Prim);
 			if (bDisableHeldActorPhysics)
 			{
 				if (!SavedPhysicsStates.Contains(WeakPrim))
 				{
-					SavedPhysicsStates.Add(WeakPrim, Prim->IsSimulatingPhysics());
+					// Grabbable physics items/tools (e.g. BP_CleaningTool) may already have Blueprint-disabled physics a frame early;
+					// guarantee the movable root always restores SimulatePhysics on final release.
+					const bool bShouldRestorePhysics = Prim->IsSimulatingPhysics() || (bHasGrabbableInterface && bIsMovableRoot);
+					SavedPhysicsStates.Add(WeakPrim, bShouldRestorePhysics);
 				}
 				if (Prim->IsSimulatingPhysics())
 				{
@@ -1159,6 +1184,10 @@ void UScrubbyGrabSyncComponent::SyncHeldActorPhysicsForHand(EScrubbyHandSide Han
 						SavedCollisionEnabledStates.Add(WeakPrim, CurrentCol);
 					}
 					Prim->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+				}
+				else if (bHasGrabbableInterface && bIsMovableRoot && !SavedCollisionEnabledStates.Contains(WeakPrim))
+				{
+					SavedCollisionEnabledStates.Add(WeakPrim, ECollisionEnabled::QueryAndPhysics);
 				}
 
 				const ECollisionResponse CurrentPawnResp = Prim->GetCollisionResponseToChannel(ECC_Pawn);
@@ -1213,11 +1242,29 @@ void UScrubbyGrabSyncComponent::RestorePhysicsForReleasedActor(AActor* ReleasedA
 	}
 
 	AActor* OwnerActor = GetOwner();
+	APawn* OwnerPawn = GetOwnerPawn();
+	const bool bAuthority = HasOwnerAuthority();
+
+	if (bAuthority && bPreventDropWallPenetration)
+	{
+		ResolveDropWallPenetration(ReleasedActor, OwnerPawn);
+	}
+
 	if (OwnerActor)
 	{
 		if (UPrimitiveComponent* OwnerRoot = Cast<UPrimitiveComponent>(OwnerActor->GetRootComponent()))
 		{
 			OwnerRoot->IgnoreActorWhenMoving(ReleasedActor, false);
+		}
+	}
+
+	FVector CappedDropVelocity = FVector::ZeroVector;
+	if (bAuthority && IsValid(OwnerPawn) && DropInheritedVelocityScale > 0.0f && MaxDropInheritedSpeed > 0.0f)
+	{
+		CappedDropVelocity = OwnerPawn->GetVelocity() * DropInheritedVelocityScale;
+		if (CappedDropVelocity.SizeSquared() > FMath::Square(MaxDropInheritedSpeed))
+		{
+			CappedDropVelocity = CappedDropVelocity.GetSafeNormal() * MaxDropInheritedSpeed;
 		}
 	}
 
@@ -1261,6 +1308,25 @@ void UScrubbyGrabSyncComponent::RestorePhysicsForReleasedActor(AActor* ReleasedA
 			if (bWasSimulating && bDisableHeldActorPhysics)
 			{
 				Prim->SetSimulatePhysics(true);
+				if (bAuthority)
+				{
+					Prim->SetPhysicsLinearVelocity(CappedDropVelocity, false);
+
+					FVector AngularVelDeg = FVector::ZeroVector;
+					if (bTipUprightTallPropsOnDrop && Prim == ReleasedActor->GetRootComponent())
+					{
+						const FVector BoundsExtent = Prim->Bounds.BoxExtent;
+						const float MaxHorizontal = FMath::Max(BoundsExtent.X, BoundsExtent.Y);
+						const bool bTallThin = BoundsExtent.Z > 35.0f && BoundsExtent.Z > (MaxHorizontal * 1.8f);
+						const bool bNearlyVertical = FMath::Abs(FVector::DotProduct(ReleasedActor->GetActorUpVector(), FVector::UpVector)) > 0.985f;
+						if (bTallThin && bNearlyVertical)
+						{
+							// Gentle tip impulse so mops/brooms topple onto the floor instead of balancing straight up.
+							AngularVelDeg = FVector(35.0f, 20.0f, 0.0f);
+						}
+					}
+					Prim->SetPhysicsAngularVelocityInDegrees(AngularVelDeg, false);
+				}
 			}
 		}
 	}
@@ -1271,6 +1337,88 @@ void UScrubbyGrabSyncComponent::RestorePhysicsForReleasedActor(AActor* ReleasedA
 		if (bWasReplicatingMovement && bPauseClientMovementRepWhileHolding)
 		{
 			ReleasedActor->SetReplicateMovement(true);
+		}
+	}
+}
+
+void UScrubbyGrabSyncComponent::ResolveDropWallPenetration(AActor* ReleasedActor, const APawn* OwnerPawn) const
+{
+	UWorld* World = GetWorld();
+	UPrimitiveComponent* RootPrim = IsValid(ReleasedActor) ? Cast<UPrimitiveComponent>(ReleasedActor->GetRootComponent()) : nullptr;
+	if (!World || !IsValid(RootPrim) || !IsValid(OwnerPawn))
+	{
+		return;
+	}
+
+	const FVector CurrentLoc = ReleasedActor->GetActorLocation();
+	const FQuat CurrentQuat = ReleasedActor->GetActorQuat();
+	const FVector HalfExtent = (RootPrim->Bounds.BoxExtent * 0.85f).ComponentMax(FVector(8.0f));
+	const FCollisionShape TestShape = FCollisionShape::MakeBox(HalfExtent);
+
+	FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(ScrubbyDropDepenetration), false);
+	QueryParams.AddIgnoredActor(ReleasedActor);
+	QueryParams.AddIgnoredActor(OwnerPawn);
+
+	if (!World->OverlapBlockingTestByChannel(CurrentLoc, CurrentQuat, ECC_WorldStatic, TestShape, QueryParams))
+	{
+		return;
+	}
+
+	const FVector SafeAnchor = OwnerPawn->GetActorLocation() + FVector(0.0f, 0.0f, 20.0f);
+	for (int32 Step = 1; Step <= 4; ++Step)
+	{
+		const float Alpha = static_cast<float>(Step) * 0.25f;
+		const FVector CandidateLoc = FMath::Lerp(CurrentLoc, SafeAnchor, Alpha);
+		if (!World->OverlapBlockingTestByChannel(CandidateLoc, CurrentQuat, ECC_WorldStatic, TestShape, QueryParams))
+		{
+			ReleasedActor->SetActorLocation(CandidateLoc, false, nullptr, ETeleportType::TeleportPhysics);
+			return;
+		}
+	}
+
+	ReleasedActor->SetActorLocation(SafeAnchor, false, nullptr, ETeleportType::TeleportPhysics);
+}
+
+void UScrubbyGrabSyncComponent::UpdateRemoteIKCacheForHand(EScrubbyHandSide Hand, double CurrentTime)
+{
+	const FScrubbyHandSyncState& State = GetConstHandState(Hand);
+	if (!State.bIsReaching && !State.IsHolding())
+	{
+		return;
+	}
+
+	FVector LiveLoc = FVector::ZeroVector;
+	FRotator LiveRot = FRotator::ZeroRotator;
+	bool bHasLive = GetSmoothedRemoteHandTarget(Hand, LiveLoc, LiveRot);
+	if (!bHasLive && State.IsHolding())
+	{
+		if (IsValid(State.HeldComponent))
+		{
+			LiveLoc = State.HeldComponent->GetComponentLocation();
+			LiveRot = State.HeldComponent->GetComponentRotation();
+			bHasLive = true;
+		}
+		else if (IsValid(State.HeldActor))
+		{
+			LiveLoc = State.HeldActor->GetActorLocation();
+			LiveRot = State.HeldActor->GetActorRotation();
+			bHasLive = true;
+		}
+	}
+
+	if (bHasLive)
+	{
+		if (Hand == EScrubbyHandSide::Left)
+		{
+			LastValidLeftIKLoc = LiveLoc;
+			LastValidLeftIKRot = LiveRot;
+			LastValidLeftIKTime = CurrentTime;
+		}
+		else
+		{
+			LastValidRightIKLoc = LiveLoc;
+			LastValidRightIKRot = LiveRot;
+			LastValidRightIKTime = CurrentTime;
 		}
 	}
 }

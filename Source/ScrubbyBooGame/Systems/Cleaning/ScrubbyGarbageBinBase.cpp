@@ -64,6 +64,7 @@ void AScrubbyGarbageBinBase::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	if (UWorld* World = GetWorld())
 	{
 		World->GetTimerManager().ClearTimer(PendingGarbageTimerHandle);
+		World->GetTimerManager().ClearTimer(PawnCollisionRestoreTimerHandle);
 	}
 
 	Super::EndPlay(EndPlayReason);
@@ -348,6 +349,11 @@ void AScrubbyGarbageBinBase::ApplyDragPawnCollisionState()
 
 	if (ActiveDragHandCount > 0)
 	{
+		if (UWorld* World = GetWorld())
+		{
+			World->GetTimerManager().ClearTimer(PawnCollisionRestoreTimerHandle);
+		}
+
 		if (!bSavedPawnCollisionResponse)
 		{
 			SavedPawnCollisionResponse = MeshComp->GetCollisionResponseToChannel(ECC_Pawn);
@@ -357,7 +363,61 @@ void AScrubbyGarbageBinBase::ApplyDragPawnCollisionState()
 	}
 	else if (bSavedPawnCollisionResponse)
 	{
+		TryRestorePawnCollision();
+	}
+}
+
+bool AScrubbyGarbageBinBase::IsOverlappingAnyPawn() const
+{
+	UWorld* World = GetWorld();
+	const UStaticMeshComponent* MeshComp = GetStaticMeshComponent();
+	if (!World || !IsValid(MeshComp))
+	{
+		return false;
+	}
+
+	const FVector BoxCenter = MeshComp->Bounds.Origin;
+	const FVector BoxExtent = (MeshComp->Bounds.BoxExtent + FVector(6.0f)).ComponentMax(FVector(10.0f));
+
+	FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(ScrubbyBinPawnOverlapCheck), false);
+	QueryParams.AddIgnoredActor(this);
+
+	return World->OverlapAnyTestByObjectType(
+		BoxCenter,
+		FQuat::Identity,
+		FCollisionObjectQueryParams(ECC_Pawn),
+		FCollisionShape::MakeBox(BoxExtent),
+		QueryParams);
+}
+
+void AScrubbyGarbageBinBase::TryRestorePawnCollision()
+{
+	UWorld* World = GetWorld();
+	UStaticMeshComponent* MeshComp = GetStaticMeshComponent();
+	if (!World || !IsValid(MeshComp) || !bSavedPawnCollisionResponse || ActiveDragHandCount > 0)
+	{
+		if (World)
+		{
+			World->GetTimerManager().ClearTimer(PawnCollisionRestoreTimerHandle);
+		}
+		return;
+	}
+
+	if (!IsOverlappingAnyPawn())
+	{
 		MeshComp->SetCollisionResponseToChannel(ECC_Pawn, SavedPawnCollisionResponse);
 		bSavedPawnCollisionResponse = false;
+		World->GetTimerManager().ClearTimer(PawnCollisionRestoreTimerHandle);
+		return;
+	}
+
+	if (!World->GetTimerManager().IsTimerActive(PawnCollisionRestoreTimerHandle))
+	{
+		World->GetTimerManager().SetTimer(
+			PawnCollisionRestoreTimerHandle,
+			this,
+			&AScrubbyGarbageBinBase::TryRestorePawnCollision,
+			FMath::Max(PawnCollisionRestoreCheckInterval, 0.05f),
+			true);
 	}
 }

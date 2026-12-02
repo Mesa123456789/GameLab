@@ -4,6 +4,7 @@
 
 #include "GameFramework/PlayerController.h"
 #include "Systems/Grab/ScrubbyGrabSyncComponent.h"
+#include "Systems/Player/ScrubbyPlayerPhysicsComponent.h"
 
 AScrubbyPlayerBase::AScrubbyPlayerBase()
 {
@@ -13,6 +14,7 @@ AScrubbyPlayerBase::AScrubbyPlayerBase()
 	SetMinNetUpdateFrequency(10.0f);
 
 	GrabSyncComponent = CreateDefaultSubobject<UScrubbyGrabSyncComponent>(TEXT("GrabSyncComponent"));
+	PlayerPhysicsComponent = CreateDefaultSubobject<UScrubbyPlayerPhysicsComponent>(TEXT("PlayerPhysicsComponent"));
 }
 
 void AScrubbyPlayerBase::BeginPlay()

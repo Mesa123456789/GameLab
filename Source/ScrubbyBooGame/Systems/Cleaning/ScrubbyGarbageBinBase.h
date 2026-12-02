@@ -85,9 +85,13 @@ protected:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Cleaning", meta = (ClampMin = "0.05", ClampMax = "1.0"))
 	float PendingGarbageCheckInterval = 0.15f;
 
-	/** When true, sets StaticMeshComponent collision response to Pawn to Ignore while dragged (restored on release) across Server and Clients. */
+	/** When true, sets StaticMeshComponent collision response to Pawn to Ignore while dragged (restored safely once clear of pawns) across Server and Clients. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Cleaning")
 	bool bIgnorePawnCollisionWhileDragged = true;
+
+	/** Polling interval (seconds) while waiting to restore Pawn blocking after release if the bin overlaps a player capsule. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Cleaning", meta = (ClampMin = "0.05", ClampMax = "0.5"))
+	float PawnCollisionRestoreCheckInterval = 0.1f;
 
 	/** Replicated number of hands currently dragging this bin. */
 	UPROPERTY(ReplicatedUsing = OnRep_ActiveDragHandCount, BlueprintReadOnly, Category = "ScrubbyBoo|Cleaning")
@@ -123,10 +127,13 @@ private:
 	void CheckPendingGarbageActors();
 	bool IsActorCurrentlyHeld(AActor* CandidateActor) const;
 	void ApplyDragPawnCollisionState();
+	bool IsOverlappingAnyPawn() const;
+	void TryRestorePawnCollision();
 
 	TWeakObjectPtr<UPrimitiveComponent> CollectionZoneComponent;
 	TSet<TWeakObjectPtr<AActor>> PendingGarbageActors;
 	FTimerHandle PendingGarbageTimerHandle;
+	FTimerHandle PawnCollisionRestoreTimerHandle;
 
 	bool bSavedPawnCollisionResponse = false;
 	ECollisionResponse SavedPawnCollisionResponse = ECR_Block;

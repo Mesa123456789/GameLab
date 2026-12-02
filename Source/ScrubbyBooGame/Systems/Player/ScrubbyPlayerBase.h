@@ -11,6 +11,7 @@ class AActor;
 class AController;
 class APlayerController;
 class UScrubbyGrabSyncComponent;
+class UScrubbyPlayerPhysicsComponent;
 
 /**
  * Thin server-authoritative C++ multiplayer Character base for BP_PlayerFoundation.
@@ -35,6 +36,10 @@ public:
 	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|Player")
 	UScrubbyGrabSyncComponent* GetGrabSyncComponent() const { return GrabSyncComponent; }
 
+	/** Returns the upper-body physics and camera head-look component owned by this player base. */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|Player")
+	UScrubbyPlayerPhysicsComponent* GetPlayerPhysicsComponent() const { return PlayerPhysicsComponent; }
+
 	/** Convenience Blueprint check returning true only on the machine locally controlling this pawn. */
 	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|Player")
 	bool IsLocalPlayerPawn() const { return IsLocallyControlled(); }
@@ -43,6 +48,10 @@ protected:
 	/** Replicated grab, scrub input, held-actor sync, and remote IK target component. */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "ScrubbyBoo|Player")
 	TObjectPtr<UScrubbyGrabSyncComponent> GrabSyncComponent;
+
+	/** Manages proxy-safe upper-body physics, head mass override, camera head-look, and crouch damping. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "ScrubbyBoo|Player")
+	TObjectPtr<UScrubbyPlayerPhysicsComponent> PlayerPhysicsComponent;
 
 	/** When true, the server automatically drops all held actors if this pawn is unpossessed (e.g., disconnect/death). */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Player")
