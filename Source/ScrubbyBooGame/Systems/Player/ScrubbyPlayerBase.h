@@ -8,11 +8,14 @@
 #include "Shared/ScrubbyMultiplayerTypes.h"
 #include "ScrubbyPlayerBase.generated.h"
 
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnScrubbyPlayerRagdollChanged, bool, bNewRagdolled);
+
 class AActor;
 class AController;
 class APlayerController;
 class UScrubbyGrabSyncComponent;
 class UScrubbyPlayerPhysicsComponent;
+struct FMinimalViewInfo;
 
 /**
  * Thin server-authoritative C++ multiplayer Character base for BP_PlayerFoundation.
@@ -28,10 +31,37 @@ public:
 	AScrubbyPlayerBase();
 
 	virtual void BeginPlay() override;
+	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
+	virtual void Tick(float DeltaTime) override;
+	virtual void CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult) override;
 	virtual void PossessedBy(AController* NewController) override;
 	virtual void UnPossessed() override;
 	virtual void PawnClientRestart() override;
 	virtual void OnRep_Controller() override;
+
+	/** Fires on Server and all Clients whenever full-body ragdoll starts or ends. */
+	UPROPERTY(BlueprintAssignable, Category = "ScrubbyBoo|Player")
+	FOnScrubbyPlayerRagdollChanged OnRagdollStateChanged;
+
+	/** Server-only entry point to knock this player into full-body ragdoll (also drops held items when bDropItemsOnRagdoll is true). */
+	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "ScrubbyBoo|Player")
+	bool ServerEnterRagdoll(FVector LaunchImpulse, float Duration = -1.0f);
+
+	/** Server-only recovery from full-body ragdoll back to standing movement. */
+	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "ScrubbyBoo|Player")
+	void ServerExitRagdoll();
+
+	/** Server-only subtle upper-body physics jiggle when a teammate gently brushes this player with a held tool (zero capsule push). */
+	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "ScrubbyBoo|Player")
+	void ServerApplySoftBrushJiggle(FVector BrushDirection, float StrengthScale = 1.0f);
+
+	/** Returns true while this player is knocked down in full-body ragdoll. */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|Player")
+	bool IsRagdolled() const { return bIsRagdolled; }
+
+	/** Returns true while this player is smoothly rising back up after a ragdoll knockout. */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|Player")
+	bool IsRecoveringFromRagdoll() const { return bIsRecoveringFromRagdoll; }
 
 	/** Returns the replicated grab/IK synchronization component owned by this player base. */
 	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|Player")
@@ -81,6 +111,81 @@ protected:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Player", meta = (ClampMin = "0.0", ClampMax = "2.0"))
 	float AllyBonkWhiplashVelocityScale = 0.45f;
 
+	/** Gentle head/spine whiplash speed (cm/s) applied when a teammate slowly brushes this player with a held tool. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Player", meta = (ClampMin = "0.0", ClampMax = "150.0"))
+	float SoftBrushJiggleSpeed = 65.0f;
+
+	/** Minimum interval (seconds) between repeated soft brush jiggles from slow tool contact. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Player", meta = (ClampMin = "0.05", ClampMax = "1.0"))
+	float SoftBrushJiggleCooldown = 0.22f;
+
+	/** When true, hard full tool whips (meeting speed & arc thresholds) knock the struck ally into full-body ragdoll. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Player")
+	bool bAllowRagdollOnBigBonk = true;
+
+	/** Minimum tool swing speed (cm/s) required to trigger a full ragdoll knockout instead of a normal knockback bonk. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Player", meta = (ClampMin = "150.0", ClampMax = "2500.0"))
+	float BigBonkRagdollMinSwingSpeed = 680.0f;
+
+	/** Minimum directional swing arc distance (cm) required to trigger full ragdoll (filters mouse micro-jitter). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Player", meta = (ClampMin = "0.0", ClampMax = "300.0"))
+	float BigBonkRagdollMinArcDistance = 55.0f;
+
+	/** Minimum duration (seconds) a ragdolled player stays down before standing up once settled. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Player", meta = (ClampMin = "0.3", ClampMax = "10.0"))
+	float DefaultRagdollDuration = 1.8f;
+
+	/** Maximum ragdoll duration (seconds) before forcing safe stand-up even if still sliding. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Player", meta = (ClampMin = "0.5", ClampMax = "15.0"))
+	float MaxRagdollDuration = 3.2f;
+
+	/** Pelvis speed (cm/s) below which the ragdoll counts as settled after DefaultRagdollDuration elapses. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Player", meta = (ClampMin = "5.0", ClampMax = "300.0"))
+	float RagdollSettleSpeedThreshold = 65.0f;
+
+	/** Maximum initial ragdoll impulse speed (cm/s) applied to the body on knockout. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Player", meta = (ClampMin = "100.0", ClampMax = "1500.0"))
+	float RagdollMaxImpulseSpeed = 750.0f;
+
+	/** Upward impulse speed (cm/s) added when knocking a player into full ragdoll. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Player", meta = (ClampMin = "0.0", ClampMax = "600.0"))
+	float RagdollUpwardImpulseSpeed = 240.0f;
+
+	/** When true, entering full ragdoll automatically drops all held/dragged items on the server. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Player")
+	bool bDropItemsOnRagdoll = true;
+
+	/** Third-person camera orbit distance (cm) while the local player watches themselves ragdoll. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Player", meta = (ClampMin = "60.0", ClampMax = "400.0"))
+	float RagdollCameraDistance = 185.0f;
+
+	/** Vertical camera target offset (cm) above the pelvis while ragdolled. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Player", meta = (ClampMin = "-50.0", ClampMax = "120.0"))
+	float RagdollCameraHeightOffset = 22.0f;
+
+	/** Camera follow smoothing speed while ragdolled. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Player", meta = (ClampMin = "1.0", ClampMax = "40.0"))
+	float RagdollCameraInterpSpeed = 12.0f;
+
+	/** Duration (seconds) of the smooth rise from ragdoll floor pose back to standing and first-person camera. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Player", meta = (ClampMin = "0.0", ClampMax = "2.0"))
+	float RagdollGetUpDuration = 0.55f;
+
+	/** Bone name tracked for pelvis velocity, capsule sync, and camera focus during ragdoll. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Player")
+	FName RagdollPelvisBoneName = FName(TEXT("pelvis"));
+
+	/** Replicated full-body ragdoll state synchronized across Server and all Clients. */
+	UPROPERTY(ReplicatedUsing = OnRep_IsRagdolled, BlueprintReadOnly, Category = "ScrubbyBoo|Player")
+	bool bIsRagdolled = false;
+
+	/** Replicated impulse applied to the ragdoll body upon entering ragdoll. */
+	UPROPERTY(Replicated)
+	FVector_NetQuantize10 ReplicatedRagdollImpulse = FVector::ZeroVector;
+
+	UFUNCTION()
+	void OnRep_IsRagdolled();
+
 	/** Blueprint hook fired once on the locally controlled client when the PlayerController is ready (safe across Seamless Travel). */
 	UFUNCTION(BlueprintImplementableEvent, Category = "ScrubbyBoo|Player")
 	void BP_OnLocalPlayerReady(APlayerController* LocalController);
@@ -105,11 +210,24 @@ protected:
 	UFUNCTION(BlueprintImplementableEvent, Category = "ScrubbyBoo|Player")
 	void BP_OnHeldItemImpact(const FScrubbySwingImpactInfo& ImpactInfo);
 
+	/** Cosmetic Blueprint hook fired on Server and Clients when full-body ragdoll starts or ends (SFX/VFX). */
+	UFUNCTION(BlueprintImplementableEvent, Category = "ScrubbyBoo|Player")
+	void BP_OnRagdollStateChanged(bool bNewRagdolled);
+
 	UFUNCTION(NetMulticast, Unreliable)
 	void Multicast_PlayToolBonkFeedback(FVector_NetQuantize10 ImpactLocation, FVector_NetQuantize10 BonkDirection, float SwingSpeed);
 
+	UFUNCTION(NetMulticast, Unreliable)
+	void Multicast_PlaySoftBrushJiggle(FVector_NetQuantize10 BrushDirection, float JiggleSpeed);
+
 private:
 	void TryDispatchLocalPlayerReady(APlayerController* LocalController);
+	void CacheDefaultMeshAndCapsuleSettings();
+	void ApplyRagdollState(bool bEnableRagdoll);
+	void UpdateRagdollServer(float DeltaTime);
+	void UpdateRagdollClientSync(float DeltaTime);
+	void UpdateRagdollRecovery(float DeltaTime);
+	void FinishRagdollRecovery();
 
 	UFUNCTION()
 	void HandleLocalPlayerReady(APlayerController* LocalController);
@@ -127,4 +245,23 @@ private:
 	void HandleHeldItemImpact(const FScrubbySwingImpactInfo& ImpactInfo);
 
 	bool bHasFiredLocalPlayerReady = false;
+	FTransform CachedMeshRelativeTransform = FTransform::Identity;
+	ECollisionEnabled::Type CachedMeshCollisionEnabled = ECollisionEnabled::QueryOnly;
+	ECollisionChannel CachedMeshCollisionObjectType = ECC_Pawn;
+	ECollisionEnabled::Type CachedCapsuleCollisionEnabled = ECollisionEnabled::QueryAndPhysics;
+	bool bCachedDefaultTransforms = false;
+	bool bSavedOwnerNoSeeBeforeRagdoll = true;
+	bool bSavedPauseAnimsBeforeRagdoll = false;
+	bool bAppliedRagdollVisualState = false;
+	double RagdollStartTime = -1.0;
+	float ActiveRagdollDuration = 1.8f;
+	FVector SmoothedRagdollCameraLoc = FVector::ZeroVector;
+	FRotator LastRagdollCameraRot = FRotator::ZeroRotator;
+	bool bHasInitializedRagdollCam = false;
+	bool bIsRecoveringFromRagdoll = false;
+	float RagdollRecoveryElapsed = 0.0f;
+	FTransform RecoveryStartMeshWorldTM = FTransform::Identity;
+	FVector RecoveryStartCameraLoc = FVector::ZeroVector;
+	FRotator RecoveryStartCameraRot = FRotator::ZeroRotator;
+	double LastSoftBrushJiggleTime = -1.0;
 };

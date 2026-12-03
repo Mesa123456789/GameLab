@@ -63,6 +63,15 @@ void UScrubbyPlayerPhysicsComponent::TickComponent(float DeltaTime, ELevelTick T
 
 	const FVector CurrentLoc = OwnerChar->GetActorLocation();
 	const float CurrentYaw = OwnerChar->GetActorRotation().Yaw;
+
+	if (bFullRagdollActive)
+	{
+		PrevActorLocation = CurrentLoc;
+		PrevActorYaw = CurrentYaw;
+		bPrevIsCrouched = OwnerChar->bIsCrouched;
+		return;
+	}
+
 	const float SafeDeltaTime = FMath::Max(DeltaTime, 1.0e-4f);
 	const float YawDelta = FMath::FindDeltaAngleDegrees(PrevActorYaw, CurrentYaw);
 	const float YawRateDegPerSec = YawDelta / SafeDeltaTime;
@@ -85,8 +94,65 @@ void UScrubbyPlayerPhysicsComponent::ReinitializeUpperBodyPhysics()
 	InitializeUpperBodyPhysics();
 }
 
+void UScrubbyPlayerPhysicsComponent::SetFullRagdollActive(bool bActive)
+{
+	if (bFullRagdollActive == bActive)
+	{
+		return;
+	}
+
+	bFullRagdollActive = bActive;
+
+	ACharacter* OwnerChar = Cast<ACharacter>(GetOwner());
+	UPhysicalAnimationComponent* PhysAnim = CachedPhysicalAnimComp.Get();
+	if (!PhysAnim && OwnerChar)
+	{
+		PhysAnim = OwnerChar->FindComponentByClass<UPhysicalAnimationComponent>();
+		CachedPhysicalAnimComp = PhysAnim;
+	}
+
+	if (bFullRagdollActive)
+	{
+		BonkFlopRemaining = 0.0f;
+		SpikeDampRemaining = 0.0f;
+
+		if (IsValid(PhysAnim))
+		{
+			PhysAnim->SetSkeletalMeshComponent(nullptr);
+			PhysAnim->SetComponentTickEnabled(false);
+		}
+		return;
+	}
+
+	if (IsValid(PhysAnim))
+	{
+		PhysAnim->SetComponentTickEnabled(true);
+	}
+
+	ReinitializeUpperBodyPhysics();
+
+	if (OwnerChar)
+	{
+		if (USkeletalMeshComponent* Mesh = OwnerChar->GetMesh())
+		{
+			static const FName Spine01Name(TEXT("spine_01"));
+			Mesh->SetAllBodiesBelowSimulatePhysics(Spine01Name, true, false);
+			Mesh->SetAllBodiesBelowPhysicsBlendWeight(Spine01Name, IdleUpperBodyPhysicsWeight, false, false);
+		}
+	}
+
+	CurrentFlopAlpha = 0.85f;
+	SpikeDampRemaining = 0.25f;
+	BonkFlopRemaining = 0.0f;
+}
+
 void UScrubbyPlayerPhysicsComponent::ApplyUpperBodyBonkImpulse(FVector WorldImpulseVelocity, float FlopBoostDuration)
 {
+	if (bFullRagdollActive)
+	{
+		return;
+	}
+
 	ACharacter* OwnerChar = Cast<ACharacter>(GetOwner());
 	USkeletalMeshComponent* Mesh = OwnerChar ? OwnerChar->GetMesh() : nullptr;
 	if (!IsValid(OwnerChar) || !IsValid(Mesh))

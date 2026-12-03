@@ -12,6 +12,7 @@ class APawn;
 class APlayerController;
 class UPhysicsHandleComponent;
 class UPrimitiveComponent;
+class USceneComponent;
 class UObject;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnScrubbyLocalPlayerReady, APlayerController*, LocalController);
@@ -19,6 +20,66 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnScrubbyHandStateChanged, EScrubb
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnScrubbyScrubbingChanged, bool, bNewScrubbing);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FOnScrubbyGrabRejected, EScrubbyHandSide, Hand, AActor*, TargetActor, const FString&, Reason);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnScrubbyHeldItemImpact, const FScrubbySwingImpactInfo&, ImpactInfo);
+
+struct FScrubbyShaftSampleState
+{
+	FVector PrevLoc = FVector::ZeroVector;
+	FVector SmoothedRelVel = FVector::ZeroVector;
+	FVector SmoothedWorldVel = FVector::ZeroVector;
+	FVector LastRelDir = FVector::ZeroVector;
+	float AccumulatedRelArc = 0.0f;
+	bool bInitialized = false;
+
+	void Reset()
+	{
+		PrevLoc = FVector::ZeroVector;
+		SmoothedRelVel = FVector::ZeroVector;
+		SmoothedWorldVel = FVector::ZeroVector;
+		LastRelDir = FVector::ZeroVector;
+		AccumulatedRelArc = 0.0f;
+		bInitialized = false;
+	}
+};
+
+struct FScrubbyHandSwingFilter
+{
+	FScrubbyShaftSampleState Samples[3];
+
+	void ResetSamples()
+	{
+		for (FScrubbyShaftSampleState& Sample : Samples)
+		{
+			Sample.Reset();
+		}
+	}
+};
+
+struct FScrubbyLocalAntiClipState
+{
+	TWeakObjectPtr<USceneComponent> LastAttachParent;
+	FVector LastAppliedLocalOffset = FVector::ZeroVector;
+	FVector LastPostClampRelLocation = FVector::ZeroVector;
+	FVector SmoothedWorldPullback = FVector::ZeroVector;
+	bool bHasState = false;
+
+	void Reset()
+	{
+		LastAttachParent.Reset();
+		LastAppliedLocalOffset = FVector::ZeroVector;
+		LastPostClampRelLocation = FVector::ZeroVector;
+		SmoothedWorldPullback = FVector::ZeroVector;
+		bHasState = false;
+	}
+};
+
+struct FScrubbyDeferredPawnRestore
+{
+	TWeakObjectPtr<UPrimitiveComponent> Primitive;
+	TWeakObjectPtr<AActor> ReleasedActor;
+	ECollisionResponse SavedPawnResponse = ECR_Block;
+	double NextCheckTime = 0.0;
+	double ExpireTime = 0.0;
+};
 
 /**
  * Replicated component owned by AScrubbyPlayerBase (or attached to BP_PlayerFoundation) to synchronize
@@ -257,6 +318,38 @@ protected:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab", meta = (ClampMin = "5.0", ClampMax = "60.0"))
 	float SwingSweepRadius = 22.0f;
 
+	/** Minimum network send rate (Hz) used by clients for held-actor transforms so swings feel crisp in multiplayer. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab", meta = (ClampMin = "15.0", ClampMax = "60.0"))
+	float HeldActorTransformSendRateHz = 35.0f;
+
+	/** Minimum directional relative swing arc distance (cm) required before triggering a full bonk (filters out mouse micro-jitter). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab", meta = (ClampMin = "0.0", ClampMax = "200.0"))
+	float MinSwingArcDistance = 28.0f;
+
+	/** Decay window (seconds) for directional swing arc accumulation; older small movements fade out. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab", meta = (ClampMin = "0.03", ClampMax = "0.5"))
+	float SwingArcDecaySeconds = 0.14f;
+
+	/** Sphere sweep radius (cm) used along mid/near shaft segments of long held tools (e.g., BP_Mop / BP_CobwebBroom). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab", meta = (ClampMin = "5.0", ClampMax = "40.0"))
+	float ShaftSweepRadius = 15.0f;
+
+	/** Cooldown interval (seconds) between continuous smooth slow-push nudges on the same target. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab", meta = (ClampMin = "0.02", ClampMax = "0.5"))
+	float SlowPushIntervalSeconds = 0.06f;
+
+	/** Gentle horizontal nudge speed (cm/s) applied to characters when slowly pushing them with a held tool or shaft. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab", meta = (ClampMin = "0.0", ClampMax = "350.0"))
+	float SlowPushCharacterSpeed = 165.0f;
+
+	/** Gentle delta speed (cm/s) applied to loose physics props when slowly pushing them with a held tool or shaft. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab", meta = (ClampMin = "0.0", ClampMax = "300.0"))
+	float SlowPushPropDeltaSpeed = 75.0f;
+
+	/** Maximum speed (cm/s) a loose physics prop can reach from continuous slow pushing. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab", meta = (ClampMin = "20.0", ClampMax = "500.0"))
+	float MaxSlowPushPropSpeed = 180.0f;
+
 	/** Minimum velocity change (cm/s) imparted when batting a loose physics prop. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab", meta = (ClampMin = "0.0", ClampMax = "1000.0"))
 	float PropBonkMinDeltaSpeed = 180.0f;
@@ -283,7 +376,7 @@ protected:
 
 	/** When true, pulls held item transforms back slightly if they poke straight into another player's capsule. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab")
-	bool bPreventHeldClipIntoOtherPawns = true;
+	bool bPreventHeldClipIntoOtherPawns = false;
 
 	/** Sphere probe radius (cm) used for slow-poke pawn capsule anti-clip pullback. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab", meta = (ClampMin = "4.0", ClampMax = "40.0"))
@@ -346,7 +439,7 @@ protected:
 	void Client_NotifyGrabRejected(EScrubbyHandSide Hand, AActor* TargetActor, const FString& Reason);
 
 	UFUNCTION(NetMulticast, Unreliable)
-	void Multicast_OnHeldItemImpact(AActor* SwungActor, AActor* HitActor, FVector_NetQuantize10 ImpactLocation, FVector_NetQuantize10 SwingVelocity, float SwingSpeed, EScrubbyImpactTargetKind TargetKind);
+	void Multicast_OnHeldItemImpact(AActor* SwungActor, AActor* HitActor, FVector_NetQuantize10 ImpactLocation, FVector_NetQuantize10 SwingVelocity, float SwingSpeed, float SwingArcDistance, EScrubbyImpactTargetKind TargetKind);
 
 private:
 	void TryInitializeLocalPlayer();
@@ -456,4 +549,10 @@ private:
 	bool bHasPrevRightSwingTip = false;
 
 	TMap<TWeakObjectPtr<AActor>, double> RecentSwingHitTimes;
+
+	FScrubbyHandSwingFilter LeftSwingFilter;
+	FScrubbyHandSwingFilter RightSwingFilter;
+	FScrubbyLocalAntiClipState LocalClipLeft;
+	FScrubbyLocalAntiClipState LocalClipRight;
+	TArray<FScrubbyDeferredPawnRestore> DeferredPawnRestores;
 };

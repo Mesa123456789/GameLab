@@ -77,6 +77,10 @@ struct SCRUBBYBOOGAME_API FScrubbySwingImpactInfo
 	UPROPERTY(BlueprintReadOnly, Category = "ScrubbyBoo|Impact")
 	float SwingSpeed = 0.0f;
 
+	/** Accumulated directional relative arc distance (cm) swept before impact (distinguishes real swings from mouse jitter). */
+	UPROPERTY(BlueprintReadOnly, Category = "ScrubbyBoo|Impact")
+	float SwingArcDistance = 0.0f;
+
 	/** Categorized target type struck by the swing. */
 	UPROPERTY(BlueprintReadOnly, Category = "ScrubbyBoo|Impact")
 	EScrubbyImpactTargetKind TargetKind = EScrubbyImpactTargetKind::Prop;

@@ -62,6 +62,14 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "ScrubbyBoo|PlayerPhysics")
 	void ApplyUpperBodyBonkImpulse(FVector WorldImpulseVelocity, float FlopBoostDuration = 0.45f);
 
+	/** Suspends upper-body idle/moving drive overrides during full-body ragdoll and cleanly restores them on get-up. */
+	UFUNCTION(BlueprintCallable, Category = "ScrubbyBoo|PlayerPhysics")
+	void SetFullRagdollActive(bool bActive);
+
+	/** Returns true while upper-body drive overrides are paused for full-body ragdoll. */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|PlayerPhysics")
+	bool IsFullRagdollActive() const { return bFullRagdollActive; }
+
 protected:
 	/** When true, manages upper-body spine/head physical animation drives, blend weights, and crouch damping. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|PlayerPhysics")
@@ -205,4 +213,5 @@ private:
 	float CurrentUpperBodyPhysicsWeight = 0.22f;
 	float SpikeDampRemaining = 0.0f;
 	float BonkFlopRemaining = 0.0f;
+	bool bFullRagdollActive = false;
 };
