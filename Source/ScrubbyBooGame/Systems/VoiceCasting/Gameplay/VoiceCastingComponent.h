@@ -1,0 +1,336 @@
+// Copyright Epic Games, Inc. All Rights Reserved.
+
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Components/ActorComponent.h"
+#include "Systems/VoiceCasting/Matching/ChantFuzzyTracker.h"
+#include "Systems/VoiceCasting/VoiceCastingTypes.h"
+#include "VoiceCastingComponent.generated.h"
+
+class AScrubbyPlayerBase;
+class UVoiceChantRulesDataAsset;
+class UVoiceRecognizerSubsystem;
+class UVoiceSpellDefinitionDataAsset;
+
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FOnVoiceChantStartedDelegate, FName, SpellId, const TArray<FString>&, DisplayTokens, FName, LanguageCode);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnVoicePartialTranscriptUpdatedDelegate, const FString&, RawTranscript, const FString&, NormalizedTranscript);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_FourParams(FOnVoiceWordMatchedDelegate, int32, TokenIndex, const FString&, TokenText, float, Similarity, float, CurrentSpellPower);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_FourParams(FOnVoiceWordFailedDelegate, int32, TokenIndex, const FString&, ExpectedToken, const FString&, SpokenSnippet, int32, TotalFailures);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_FourParams(FOnVoiceChantCompletedDelegate, FName, SpellId, bool, bSucceeded, float, FinalSpellPower, float, AccuracyRatio);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnVoiceChantPhaseChangedDelegate, EVoiceChantPhase, NewPhase);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnVoiceRemoteChantStateUpdatedDelegate, const FVoiceChantReplicatedState&, NewState);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnVoiceCustomIncantationsUpdatedDelegate);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FOnVoiceCosmeticWordFeedbackDelegate, int32, TokenIndex, bool, bMatched, float, ChargeAlpha);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_FourParams(FOnVoiceCosmeticChantResolutionDelegate, bool, bSucceeded, float, FinalSpellPower, FVector, Origin, FVector, Direction);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_FourParams(FOnVoiceCalibrationCompletedDelegate, FName, SpellId, bool, bSuccess, const FString&, OriginalText, const FString&, CapturedReadingAlias);
+
+/**
+ * Modular, server-authoritative multiplayer voice-spellcasting component.
+ * Attach to BP_PlayerFoundation (AScrubbyPlayerBase) without modifying shared Core/Player files.
+ *
+ * - Owning Client: runs mic capture, local Whisper recognition, instant fuzzy token tracking, and No-Mic fallbacks.
+ * - Server: validates chant timing/steps, recomputes FinalSpellPower, spawns replicated spells,
+ *   interrupts on player ragdoll, and reports loudness to Ghost AI hearing.
+ * - Remote Clients: receive replicated chant state + unreliable one-shot cosmetic feedback.
+ */
+UCLASS(ClassGroup = (ScrubbyBoo), meta = (BlueprintSpawnableComponent))
+class SCRUBBYBOOGAME_API UVoiceCastingComponent : public UActorComponent
+{
+	GENERATED_BODY()
+
+public:
+	UVoiceCastingComponent();
+
+	virtual void BeginPlay() override;
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
+
+	/** Fires on owning client when a chant starts (passes tokenized chips for UMG). */
+	UPROPERTY(BlueprintAssignable, Category = "ScrubbyBoo|VoiceCasting")
+	FOnVoiceChantStartedDelegate OnChantStarted;
+
+	/** Fires on owning client as live partial or final ASR text arrives. */
+	UPROPERTY(BlueprintAssignable, Category = "ScrubbyBoo|VoiceCasting")
+	FOnVoicePartialTranscriptUpdatedDelegate OnPartialTranscriptUpdated;
+
+	/** Fires on owning client when an incantation word matches above threshold. */
+	UPROPERTY(BlueprintAssignable, Category = "ScrubbyBoo|VoiceCasting")
+	FOnVoiceWordMatchedDelegate OnWordMatched;
+
+	/** Fires on owning client when an incantation word is skipped or fails. */
+	UPROPERTY(BlueprintAssignable, Category = "ScrubbyBoo|VoiceCasting")
+	FOnVoiceWordFailedDelegate OnWordFailed;
+
+	/** Fires on owning client (and listen-server host owner) when the chant finishes or fizzles. */
+	UPROPERTY(BlueprintAssignable, Category = "ScrubbyBoo|VoiceCasting")
+	FOnVoiceChantCompletedDelegate OnChantCompleted;
+
+	/** Fires on Server and all Clients whenever ReplicatedChantState.Phase changes. */
+	UPROPERTY(BlueprintAssignable, Category = "ScrubbyBoo|VoiceCasting")
+	FOnVoiceChantPhaseChangedDelegate OnChantPhaseChanged;
+
+	/** Fires on Server and all Clients whenever ReplicatedChantState updates (for floating teammate runes/subtitles). */
+	UPROPERTY(BlueprintAssignable, Category = "ScrubbyBoo|VoiceCasting")
+	FOnVoiceRemoteChantStateUpdatedDelegate OnRemoteChantStateUpdated;
+
+	/** Fires on Server and all Clients when player-authored custom incantations replicate. */
+	UPROPERTY(BlueprintAssignable, Category = "ScrubbyBoo|VoiceCasting")
+	FOnVoiceCustomIncantationsUpdatedDelegate OnCustomIncantationsUpdated;
+
+	/** Fires on Server and all Clients for one-shot word match/fail VFX & SFX. */
+	UPROPERTY(BlueprintAssignable, Category = "ScrubbyBoo|VoiceCasting")
+	FOnVoiceCosmeticWordFeedbackDelegate OnCosmeticWordFeedback;
+
+	/** Fires on Server and all Clients for one-shot cast burst or fizzle smoke VFX & SFX. */
+	UPROPERTY(BlueprintAssignable, Category = "ScrubbyBoo|VoiceCasting")
+	FOnVoiceCosmeticChantResolutionDelegate OnCosmeticChantResolution;
+
+	/** Fires on owning client when 1-take Spellbook calibration captures a phonetic alias for an invented/bilingual spell. */
+	UPROPERTY(BlueprintAssignable, Category = "ScrubbyBoo|VoiceCasting")
+	FOnVoiceCalibrationCompletedDelegate OnCalibrationCompleted;
+
+	/** Begins chanting SpellId on the locally controlled client (uses active language or DefaultLanguageCode). */
+	UFUNCTION(BlueprintCallable, Category = "ScrubbyBoo|VoiceCasting")
+	bool BeginChant(FName SpellId, FName LanguageCodeOverride = NAME_None);
+
+	/** Ends Push-to-Chant capture; if bFlushFinal is true, processes final Whisper flush before resolving. */
+	UFUNCTION(BlueprintCallable, Category = "ScrubbyBoo|VoiceCasting")
+	void EndChant(bool bFlushFinal = true);
+
+	/** Immediately cancels the active chant and notifies the server. */
+	UFUNCTION(BlueprintCallable, Category = "ScrubbyBoo|VoiceCasting")
+	void CancelChant();
+
+	/** Starts a No-Mic Hold-to-Cast channel for SpellId (base spell power only, emits normal Ghost AI noise floor). */
+	UFUNCTION(BlueprintCallable, Category = "ScrubbyBoo|VoiceCasting")
+	bool BeginNoMicHoldCast(FName SpellId, FName LanguageCodeOverride = NAME_None);
+
+	/** Ends a No-Mic Hold-to-Cast channel; completes if held to target duration, otherwise cancels cleanly. */
+	UFUNCTION(BlueprintCallable, Category = "ScrubbyBoo|VoiceCasting")
+	void EndNoMicHoldCast();
+
+	/** Returns normalized 0..1 channel progress while a No-Mic Hold-to-Cast session is active. */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|VoiceCasting")
+	float GetNoMicHoldProgress() const;
+
+	/** Starts a No-Mic Typed Chant session for SpellId (uses full word-length power scaling and normal Ghost noise floor). */
+	UFUNCTION(BlueprintCallable, Category = "ScrubbyBoo|VoiceCasting")
+	bool BeginNoMicTypedChant(FName SpellId, FName LanguageCodeOverride = NAME_None);
+
+	/** Feeds typed text into an active No-Mic Typed Chant session and resolves when complete or final. */
+	UFUNCTION(BlueprintCallable, Category = "ScrubbyBoo|VoiceCasting")
+	void SubmitTypedChantText(const FString& TypedText, bool bIsFinal = true);
+
+	/** Convenience 1-step No-Mic Typed Chant cast: starts and submits TypedText immediately with full power scaling. */
+	UFUNCTION(BlueprintCallable, Category = "ScrubbyBoo|VoiceCasting")
+	bool CastTypedChantImmediate(FName SpellId, const FString& TypedText, FName LanguageCodeOverride = NAME_None);
+
+	/** Registers or updates a player-authored custom incantation for SpellId (validated and replicated by Server). */
+	UFUNCTION(BlueprintCallable, Category = "ScrubbyBoo|VoiceCasting")
+	void SetCustomIncantation(const FVoiceCustomIncantationEntry& Entry);
+
+	/**
+	 * Starts optional 1-take Spellbook voice calibration so invented words ("Zaherhavak") or bilingual
+	 * spells ("อัคคี Fireball") capture Whisper's heard phonetic alias into ReadingHint.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "ScrubbyBoo|VoiceCasting")
+	bool BeginCalibrateCustomIncantation(FName SpellId, const FString& CustomText, FName LanguageCodeOverride = NAME_None);
+
+	/** Finishes 1-take calibration and optionally saves CustomText + captured ReadingHint to the server. */
+	UFUNCTION(BlueprintCallable, Category = "ScrubbyBoo|VoiceCasting")
+	void EndCalibrateCustomIncantation(bool bSaveToServer = true);
+
+	/** Cancels an active 1-take calibration without saving. */
+	UFUNCTION(BlueprintCallable, Category = "ScrubbyBoo|VoiceCasting")
+	void CancelCalibration();
+
+	/** Pushes locally persisted custom incantations (from UVoiceRecognizerSubsystem) to the server. */
+	UFUNCTION(BlueprintCallable, Category = "ScrubbyBoo|VoiceCasting")
+	void SyncSavedCustomIncantationsToServer();
+
+	/** Returns true while 1-take Spellbook calibration is recording. */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|VoiceCasting")
+	bool IsCalibrating() const { return bIsCalibrating; }
+
+	/** PIE multiplayer helper: injects a transcript on the owning client without needing a physical mic. */
+	UFUNCTION(BlueprintCallable, Category = "ScrubbyBoo|VoiceCasting")
+	void Debug_InjectTranscript(const FString& MockTranscript, bool bIsFinal = false);
+
+	/** Resolves the effective incantation text and optional phonetic reading for SpellId & LanguageCode. */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|VoiceCasting")
+	bool GetEffectiveIncantation(FName SpellId, FName LanguageCode, FString& OutText, FString& OutReadingHint) const;
+
+	/**
+	 * Returns safe incantation text for SpellId UI. When Streamer Safe Subtitles Mode is enabled locally,
+	 * teammates' custom incantations are replaced with the spell's default preset text.
+	 */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|VoiceCasting")
+	FString GetDisplayIncantationForUI(FName SpellId, FName LanguageCodeOverride = NAME_None) const;
+
+	/**
+	 * Returns replicated chant subtitle text safe for HUD display. When Streamer Safe Subtitles Mode is enabled locally,
+	 * teammates' custom incantations are replaced with the spell's default preset text.
+	 */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|VoiceCasting")
+	FString GetReplicatedChantDisplayText() const;
+
+	/** Finds the UVoiceSpellDefinitionDataAsset matching SpellId in SpellLibrary. */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|VoiceCasting")
+	UVoiceSpellDefinitionDataAsset* FindSpellDefinition(FName SpellId) const;
+
+	/** Returns the effective rules DataAsset for SpellId (Spell->RulesOverride or DefaultChantRules). */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|VoiceCasting")
+	const UVoiceChantRulesDataAsset* GetEffectiveRules(FName SpellId) const;
+
+	/** Returns the replicated chant snapshot (safe to read on Server, Owning Client, and Remote Proxies). */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|VoiceCasting")
+	const FVoiceChantReplicatedState& GetReplicatedChantState() const { return ReplicatedChantState; }
+
+	/** Returns remaining cooldown seconds on the owning client or server. */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|VoiceCasting")
+	float GetRemainingCooldownSeconds() const;
+
+	/** Returns true if this component's owning Pawn is locally controlled. */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|VoiceCasting")
+	bool IsOwnerLocallyControlled() const;
+
+protected:
+	/** Default rules DataAsset used when a spell does not specify RulesOverride. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting")
+	TObjectPtr<UVoiceChantRulesDataAsset> DefaultChantRules;
+
+	/** Spells available to this character (assign DA_Spell_* assets in BP_PlayerFoundation). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting")
+	TArray<TObjectPtr<UVoiceSpellDefinitionDataAsset>> SpellLibrary;
+
+	/** Default ISO-639-1 language code ("en", "th", "ja") when no override is supplied. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting")
+	FName DefaultLanguageCode = FName(TEXT("en"));
+
+	/** When true, entering full-body ragdoll on AScrubbyPlayerBase automatically fizzles an active chant. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting")
+	bool bInterruptOnRagdoll = true;
+
+	/** Forward offset (cm) from owner camera/pawn when computing default spell cast origin. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting", meta = (ClampMin = "0.0", ClampMax = "300.0"))
+	float CastOriginForwardOffset = 90.0f;
+
+	/** Maximum allowed deviation (cm) between client-reported cast origin and authoritative pawn location. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting", meta = (ClampMin = "50.0", ClampMax = "500.0"))
+	float MaxCastOriginDeviationCm = 250.0f;
+
+	/** Replicated live chant progress synchronized to all clients. */
+	UPROPERTY(ReplicatedUsing = OnRep_ChantState, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting")
+	FVoiceChantReplicatedState ReplicatedChantState;
+
+	/** Player-authored custom incantations replicated across clients for floating arcane subtitles. */
+	UPROPERTY(ReplicatedUsing = OnRep_CustomIncantations, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting")
+	TArray<FVoiceCustomIncantationEntry> CustomIncantations;
+
+	/** Server world timestamp when current spell cooldown expires (replicated to owning client). */
+	UPROPERTY(ReplicatedUsing = OnRep_CooldownEnd, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting")
+	float CooldownEndServerTime = 0.0f;
+
+	UFUNCTION()
+	void OnRep_ChantState();
+
+	UFUNCTION()
+	void OnRep_CustomIncantations();
+
+	UFUNCTION()
+	void OnRep_CooldownEnd();
+
+	UFUNCTION(Server, Reliable, WithValidation)
+	void Server_SetCustomIncantation(const FVoiceCustomIncantationEntry& Entry);
+
+	UFUNCTION(Server, Reliable, WithValidation)
+	void Server_StartChant(FName SpellId, uint8 ClientSessionId, FName LanguageCode, EVoiceCastInputMode InputMode);
+
+	UFUNCTION(Server, Reliable, WithValidation)
+	void Server_ReportChantStep(uint8 SessionId, uint8 TokenIndex, EVoiceTokenState StepState, uint8 QuantizedSim, uint8 QuantizedMicPeak);
+
+	UFUNCTION(Server, Reliable, WithValidation)
+	void Server_CompleteChant(uint8 SessionId, bool bClientSucceeded, FVector_NetQuantize10 ClientOrigin, FVector_NetQuantizeNormal ClientDir);
+
+	UFUNCTION(Server, Reliable, WithValidation)
+	void Server_CancelChant(uint8 SessionId);
+
+	UFUNCTION(NetMulticast, Unreliable)
+	void Multicast_PlayWordFeedback(uint8 TokenIndex, bool bMatched, uint8 QuantizedCharge);
+
+	UFUNCTION(NetMulticast, Unreliable)
+	void Multicast_PlayChantResolution(bool bSucceeded, float FinalPower, FVector_NetQuantize10 Origin, FVector_NetQuantizeNormal Direction);
+
+private:
+	UFUNCTION()
+	void HandleSubsystemTranscript(const FVoiceTranscriptPacket& Packet);
+
+	UFUNCTION()
+	void HandleOwnerRagdollChanged(bool bNewRagdolled);
+
+	void HandleServerChantTimeout();
+	void HandleLocalFlushTimeout();
+	void HandleLocalNoMicHoldComplete();
+	void HandleCalibrationTimeout();
+	void FinishCalibrationSession(bool bSuccess);
+	void BindToRecognizerSubsystem();
+	void UnbindFromRecognizerSubsystem();
+	void GetOwnerCastTransform(FVector& OutOrigin, FVector& OutDirection) const;
+	bool ValidateAndBeginLocalSession(
+		FName SpellId,
+		FName LanguageCodeOverride,
+		EVoiceCastInputMode InputMode,
+		FString& OutIncantationText,
+		FString& OutReadingHint,
+		FName& OutEffectiveLang,
+		const UVoiceChantRulesDataAsset*& OutRules);
+	void ProcessTrackerEvents(const TArray<FVoiceChantTrackerEvent>& Events, float PeakNormalized, bool bAutoResolveIfTerminated);
+	void FinishLocalChantSession(bool bSendCompletionToServer, bool bClientSucceeded);
+	void ResolveServerChant(bool bAllowSpellExecution, const FVector& RequestedOrigin, const FVector& RequestedDir);
+	void EmitServerGhostNoise(float Loudness, float MaxRange);
+	bool IsLocalStreamerSafeModeActive() const;
+	FString GetDefaultPresetDisplayText(FName SpellId, FName LanguageCode) const;
+	static FString SanitizeIncantationText(const FString& Input);
+	static FString FormatWhisperPromptHint(const TArray<FVoiceChantToken>& Tokens, const FString& FallbackText);
+	static bool ExceedsConsecutiveDuplicateLimit(const TArray<FVoiceChantToken>& Tokens, int32 MaxConsecutive);
+
+	// Local owning-client state
+	FChantFuzzyTracker LocalTracker;
+	bool bLocalChantActive = false;
+	bool bWaitingForFinalFlush = false;
+	bool bProcessingMockTranscript = false;
+	EVoiceCastInputMode ActiveLocalInputMode = EVoiceCastInputMode::Voice;
+	uint8 LocalSessionCounter = 0;
+	uint8 ActiveLocalSessionId = 0;
+	FName ActiveLocalSpellId = NAME_None;
+	FName ActiveLocalLanguage = FName(TEXT("en"));
+	FString LastLocalTranscriptText;
+	float LocalPeakMicNormalized = 0.0f;
+	double LocalNoMicHoldStartTime = 0.0;
+	float LocalNoMicHoldDuration = 2.0f;
+	TWeakObjectPtr<UVoiceRecognizerSubsystem> BoundRecognizerSubsystem;
+	FTimerHandle LocalFlushTimeoutHandle;
+	FTimerHandle LocalNoMicHoldTimerHandle;
+	FTimerHandle InitialSyncTimerHandle;
+	bool bHasSyncedSavedIncantations = false;
+
+	// Optional 1-take Spellbook calibration state (owning client)
+	bool bIsCalibrating = false;
+	bool bWaitingForCalibrationFlush = false;
+	bool bSaveCalibrationOnComplete = true;
+	FName CalibrationSpellId = NAME_None;
+	FName CalibrationLanguage = FName(TEXT("en"));
+	FString CalibrationCustomText;
+	FString LastCalibrationTranscript;
+	FTimerHandle CalibrationFlushTimeoutHandle;
+
+	// Server-only authoritative tracking state
+	double ServerChantStartTime = 0.0;
+	double LastServerNoiseReportTime = -10.0;
+	EVoiceCastInputMode ServerActiveInputMode = EVoiceCastInputMode::Voice;
+	TArray<uint8> ServerTokenRecordedFlags;
+	TArray<FVoiceChantToken> ServerAuthoritativeTokens;
+	FTimerHandle ServerChantTimeoutHandle;
+	EVoiceChantPhase LastObservedPhase = EVoiceChantPhase::Idle;
+};

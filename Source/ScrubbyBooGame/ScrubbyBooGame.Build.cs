@@ -1,5 +1,6 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
+using System.IO;
 using UnrealBuildTool;
 
 public class ScrubbyBooGame : ModuleRules
@@ -25,7 +26,18 @@ public class ScrubbyBooGame : ModuleRules
 			"OnlineSubsystemUtils"
 		});
 
-		PrivateDependencyModuleNames.AddRange(new string[] { });
+		PrivateDependencyModuleNames.AddRange(new string[] {
+			"AudioCaptureCore"
+		});
+
+		if (Target.Platform == UnrealTargetPlatform.Win64)
+		{
+			string VoiceCastingDllDir = Path.GetFullPath(Path.Combine(ModuleDirectory, "../../Binaries/Win64/VoiceCasting"));
+			if (Directory.Exists(VoiceCastingDllDir))
+			{
+				RuntimeDependencies.Add(Path.Combine(VoiceCastingDllDir, "*.dll"), StagedFileType.NonUFS);
+			}
+		}
 
 		PublicIncludePaths.AddRange(new string[] {
 			"ScrubbyBooGame",

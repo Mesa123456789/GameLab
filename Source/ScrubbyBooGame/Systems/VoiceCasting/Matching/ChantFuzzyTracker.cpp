@@ -1,0 +1,492 @@
+// Copyright Epic Games, Inc. All Rights Reserved.
+
+#include "Systems/VoiceCasting/Matching/ChantFuzzyTracker.h"
+
+#include "Systems/VoiceCasting/Matching/VoiceTextNormalizer.h"
+
+void FChantFuzzyTracker::StartChant(
+	const FString& RawIncantation,
+	const FString& InLanguageCode,
+	const FVoiceChantMatchConfig& InConfig,
+	const FString& OptionalReadingHint)
+{
+	Reset();
+	Config = InConfig;
+	LanguageCode = InLanguageCode.IsEmpty() ? TEXT("en") : InLanguageCode.ToLower();
+	CurrentSpellPower = Config.BaseSpellPower;
+	Tokens = FVoiceTextNormalizer::TokenizeIncantation(RawIncantation, LanguageCode, OptionalReadingHint);
+}
+
+void FChantFuzzyTracker::Reset()
+{
+	Tokens.Reset();
+	CreditedUniqueTokens.Reset();
+	CommittedTargetIdx = 0;
+	ConsumedClusterIdx = 0;
+	MatchedCount = 0;
+	FailureCount = 0;
+	CurrentSpellPower = 1.0f;
+	bIsTerminated = false;
+	bSucceeded = false;
+}
+
+float FChantFuzzyTracker::GetAccuracyRatio() const
+{
+	if (Tokens.Num() == 0)
+	{
+		return 0.0f;
+	}
+	return static_cast<float>(MatchedCount) / static_cast<float>(Tokens.Num());
+}
+
+void FChantFuzzyTracker::ProcessTranscript(const FString& RawTranscript, bool bIsFinal, TArray<FVoiceChantTrackerEvent>& OutEvents)
+{
+	if (Tokens.Num() == 0 || bIsTerminated)
+	{
+		return;
+	}
+
+	const FString NormTranscript = FVoiceTextNormalizer::NormalizeString(RawTranscript, LanguageCode);
+	const TArray<FString> RawWords = FVoiceTextNormalizer::TokenizeSpokenWords(NormTranscript);
+
+	TArray<FSpokenWordSpan> WordSpans;
+	TArray<FString> AllClusters;
+	WordSpans.Reserve(RawWords.Num());
+
+	for (const FString& Word : RawWords)
+	{
+		const int32 StartIdx = AllClusters.Num();
+		TArray<FString> WordClusters = FVoiceTextNormalizer::SplitGraphemeClusters(Word);
+		AllClusters.Append(MoveTemp(WordClusters));
+		const int32 EndIdx = AllClusters.Num();
+
+		if (EndIdx > StartIdx)
+		{
+			FSpokenWordSpan Span;
+			Span.NormalizedWord = Word;
+			Span.ClusterStart = StartIdx;
+			Span.ClusterEnd = EndIdx;
+			WordSpans.Add(MoveTemp(Span));
+		}
+	}
+
+	while (CommittedTargetIdx < Tokens.Num() && !bIsTerminated)
+	{
+		FVoiceChantToken& CurrentTarget = Tokens[CommittedTargetIdx];
+		const FCandidateMatch PrimaryMatch = FindBestMatchForToken(CurrentTarget, WordSpans, AllClusters, ConsumedClusterIdx);
+
+		if (PrimaryMatch.Similarity >= Config.MatchSimilarityThreshold)
+		{
+			CurrentTarget.State = EVoiceTokenState::Correct;
+			CurrentTarget.MatchedSimilarity = PrimaryMatch.Similarity;
+			CurrentTarget.MatchedSpokenSnippet = PrimaryMatch.SpokenSnippet;
+
+			ConsumedClusterIdx = FMath::Max(ConsumedClusterIdx, PrimaryMatch.EndClusterIdx);
+			++MatchedCount;
+			ApplyMatchedPowerBonus(CurrentTarget, PrimaryMatch.Similarity);
+
+			FVoiceChantTrackerEvent Event;
+			Event.EventType = EVoiceChantEventType::WordMatched;
+			Event.TokenIndex = CommittedTargetIdx;
+			Event.TokenText = CurrentTarget.DisplayText;
+			Event.SpokenSnippet = PrimaryMatch.SpokenSnippet;
+			Event.Similarity = PrimaryMatch.Similarity;
+			Event.CurrentSpellPower = FMath::Clamp(CurrentSpellPower, Config.MinSpellPower, Config.MaxSpellPower);
+			Event.AccuracyRatio = GetAccuracyRatio();
+			Event.TotalFailures = FailureCount;
+			OutEvents.Add(MoveTemp(Event));
+
+			++CommittedTargetIdx;
+			continue;
+		}
+
+		// Lookahead K tokens in case ASR dropped or mangled the current token so the chant never stalls.
+		int32 FoundLookaheadIdx = INDEX_NONE;
+		FCandidateMatch LookaheadMatch;
+		const int32 MaxLookIdx = FMath::Min(Tokens.Num() - 1, CommittedTargetIdx + Config.LookaheadTokens);
+
+		for (int32 LookIdx = CommittedTargetIdx + 1; LookIdx <= MaxLookIdx; ++LookIdx)
+		{
+			const FCandidateMatch Candidate = FindBestMatchForToken(Tokens[LookIdx], WordSpans, AllClusters, ConsumedClusterIdx);
+			if (Candidate.Similarity >= Config.MatchSimilarityThreshold)
+			{
+				FoundLookaheadIdx = LookIdx;
+				LookaheadMatch = Candidate;
+				break;
+			}
+		}
+
+		if (FoundLookaheadIdx != INDEX_NONE)
+		{
+			for (int32 SkipIdx = CommittedTargetIdx; SkipIdx < FoundLookaheadIdx; ++SkipIdx)
+			{
+				FVoiceChantToken& Skipped = Tokens[SkipIdx];
+				Skipped.State = EVoiceTokenState::Wrong;
+				Skipped.MatchedSimilarity = PrimaryMatch.Similarity;
+				Skipped.MatchedSpokenSnippet = PrimaryMatch.SpokenSnippet;
+
+				const bool bSoftFiller = Config.bSoftenShortFillerFailures
+					&& FVoiceTextNormalizer::IsShortFillerToken(Skipped.NormalizedText, LanguageCode);
+				if (!bSoftFiller)
+				{
+					++FailureCount;
+					CurrentSpellPower -= Config.FizzlePowerPenalty;
+				}
+
+				FVoiceChantTrackerEvent FailEvent;
+				FailEvent.EventType = EVoiceChantEventType::WordFailed;
+				FailEvent.TokenIndex = SkipIdx;
+				FailEvent.TokenText = Skipped.DisplayText;
+				FailEvent.SpokenSnippet = PrimaryMatch.SpokenSnippet;
+				FailEvent.Similarity = PrimaryMatch.Similarity;
+				FailEvent.CurrentSpellPower = FMath::Clamp(CurrentSpellPower, Config.MinSpellPower, Config.MaxSpellPower);
+				FailEvent.AccuracyRatio = GetAccuracyRatio();
+				FailEvent.TotalFailures = FailureCount;
+				OutEvents.Add(MoveTemp(FailEvent));
+
+				if (FailureCount > Config.MaxAllowedMistakes)
+				{
+					FinalizeResolution(true, OutEvents);
+					return;
+				}
+			}
+
+			FVoiceChantToken& MatchedLookToken = Tokens[FoundLookaheadIdx];
+			MatchedLookToken.State = EVoiceTokenState::Correct;
+			MatchedLookToken.MatchedSimilarity = LookaheadMatch.Similarity;
+			MatchedLookToken.MatchedSpokenSnippet = LookaheadMatch.SpokenSnippet;
+
+			ConsumedClusterIdx = FMath::Max(ConsumedClusterIdx, LookaheadMatch.EndClusterIdx);
+			++MatchedCount;
+			ApplyMatchedPowerBonus(MatchedLookToken, LookaheadMatch.Similarity);
+
+			FVoiceChantTrackerEvent MatchEvent;
+			MatchEvent.EventType = EVoiceChantEventType::WordMatched;
+			MatchEvent.TokenIndex = FoundLookaheadIdx;
+			MatchEvent.TokenText = MatchedLookToken.DisplayText;
+			MatchEvent.SpokenSnippet = LookaheadMatch.SpokenSnippet;
+			MatchEvent.Similarity = LookaheadMatch.Similarity;
+			MatchEvent.CurrentSpellPower = FMath::Clamp(CurrentSpellPower, Config.MinSpellPower, Config.MaxSpellPower);
+			MatchEvent.AccuracyRatio = GetAccuracyRatio();
+			MatchEvent.TotalFailures = FailureCount;
+			OutEvents.Add(MoveTemp(MatchEvent));
+
+			CommittedTargetIdx = FoundLookaheadIdx + 1;
+			continue;
+		}
+
+		// Neither current nor lookahead matched yet: show InProgress on trailing partial without premature fizzle.
+		if (!bIsFinal && ConsumedClusterIdx < AllClusters.Num())
+		{
+			FString TailSnippet;
+			const int32 TailEnd = FMath::Min(AllClusters.Num(), ConsumedClusterIdx + 12);
+			for (int32 c = ConsumedClusterIdx; c < TailEnd; ++c)
+			{
+				TailSnippet += AllClusters[c];
+			}
+
+			float PrefixSim = FVoiceTextNormalizer::ComputePrefixSimilarity(
+				CurrentTarget.NormalizedText,
+				TailSnippet,
+				LanguageCode,
+				Config.ThaiToneMismatchCost);
+			if (!CurrentTarget.NormalizedReading.IsEmpty())
+			{
+				PrefixSim = FMath::Max(
+					PrefixSim,
+					FVoiceTextNormalizer::ComputePrefixSimilarity(
+						CurrentTarget.NormalizedReading,
+						TailSnippet,
+						LanguageCode,
+						Config.ThaiToneMismatchCost));
+			}
+
+			if (PrefixSim >= 0.55f || PrimaryMatch.Similarity >= 0.45f)
+			{
+				CurrentTarget.State = EVoiceTokenState::InProgress;
+				CurrentTarget.MatchedSimilarity = FMath::Max(PrefixSim, PrimaryMatch.Similarity);
+			}
+		}
+
+		break;
+	}
+
+	if (!bIsTerminated && CommittedTargetIdx >= Tokens.Num())
+	{
+		FinalizeResolution(false, OutEvents);
+	}
+	else if (!bIsTerminated && bIsFinal)
+	{
+		// Final flush: mark remaining unmatched tokens Wrong.
+		for (int32 RemIdx = CommittedTargetIdx; RemIdx < Tokens.Num(); ++RemIdx)
+		{
+			FVoiceChantToken& Remaining = Tokens[RemIdx];
+			Remaining.State = EVoiceTokenState::Wrong;
+			++FailureCount;
+			CurrentSpellPower -= Config.FizzlePowerPenalty;
+
+			FVoiceChantTrackerEvent FailEvent;
+			FailEvent.EventType = EVoiceChantEventType::WordFailed;
+			FailEvent.TokenIndex = RemIdx;
+			FailEvent.TokenText = Remaining.DisplayText;
+			FailEvent.Similarity = Remaining.MatchedSimilarity;
+			FailEvent.CurrentSpellPower = FMath::Clamp(CurrentSpellPower, Config.MinSpellPower, Config.MaxSpellPower);
+			FailEvent.AccuracyRatio = GetAccuracyRatio();
+			FailEvent.TotalFailures = FailureCount;
+			OutEvents.Add(MoveTemp(FailEvent));
+		}
+
+		CommittedTargetIdx = Tokens.Num();
+		FinalizeResolution(false, OutEvents);
+	}
+}
+
+FChantFuzzyTracker::FCandidateMatch FChantFuzzyTracker::FindBestMatchForToken(
+	const FVoiceChantToken& Target,
+	const TArray<FSpokenWordSpan>& WordSpans,
+	const TArray<FString>& AllClusters,
+	int32 MinClusterCursor) const
+{
+	FCandidateMatch Best;
+	if (MinClusterCursor >= AllClusters.Num())
+	{
+		return Best;
+	}
+
+	if (Target.ScriptKind == EVoiceScriptKind::Latin || Target.ScriptKind == EVoiceScriptKind::Other)
+	{
+		// Locate first unconsumed word.
+		int32 StartWordIdx = WordSpans.Num();
+		for (int32 w = 0; w < WordSpans.Num(); ++w)
+		{
+			if (WordSpans[w].ClusterEnd > MinClusterCursor)
+			{
+				StartWordIdx = w;
+				break;
+			}
+		}
+
+		const int32 MaxWordStart = FMath::Min(WordSpans.Num() - 1, StartWordIdx + 2);
+		for (int32 w = StartWordIdx; w <= MaxWordStart; ++w)
+		{
+			// 1-word span
+			const FString& SingleWord = WordSpans[w].NormalizedWord;
+			const float SingleSim = ScoreTokenAgainstText(Target, SingleWord);
+			if (SingleSim > Best.Similarity)
+			{
+				Best.Similarity = SingleSim;
+				Best.StartClusterIdx = WordSpans[w].ClusterStart;
+				Best.EndClusterIdx = WordSpans[w].ClusterEnd;
+				Best.SpokenSnippet = SingleWord;
+			}
+
+			// 2-word merged span (handles "fire ball" vs "fireball")
+			if (w + 1 < WordSpans.Num())
+			{
+				const FString Merged = SingleWord + WordSpans[w + 1].NormalizedWord;
+				const float MergedSim = ScoreTokenAgainstText(Target, Merged);
+				if (MergedSim > Best.Similarity)
+				{
+					Best.Similarity = MergedSim;
+					Best.StartClusterIdx = WordSpans[w].ClusterStart;
+					Best.EndClusterIdx = WordSpans[w + 1].ClusterEnd;
+					Best.SpokenSnippet = SingleWord + TEXT(" ") + WordSpans[w + 1].NormalizedWord;
+				}
+			}
+
+			// 3-word merged span for longer/invented words (e.g. "the hair havoc" -> "zaherhavak")
+			if (Target.NormalizedText.Len() >= 7 && (w + 2 < WordSpans.Num()))
+			{
+				const FString Merged3 = SingleWord + WordSpans[w + 1].NormalizedWord + WordSpans[w + 2].NormalizedWord;
+				const float Merged3Sim = ScoreTokenAgainstText(Target, Merged3);
+				if (Merged3Sim > Best.Similarity)
+				{
+					Best.Similarity = Merged3Sim;
+					Best.StartClusterIdx = WordSpans[w].ClusterStart;
+					Best.EndClusterIdx = WordSpans[w + 2].ClusterEnd;
+					Best.SpokenSnippet = SingleWord + TEXT(" ") + WordSpans[w + 1].NormalizedWord + TEXT(" ") + WordSpans[w + 2].NormalizedWord;
+				}
+			}
+		}
+
+		return Best;
+	}
+
+	// Non-spaced script (Thai / Japanese): sliding grapheme-cluster window over unconsumed tail.
+	const int32 SurfaceLen = FVoiceTextNormalizer::SplitGraphemeClusters(Target.NormalizedText).Num();
+	const int32 ReadingLen = Target.NormalizedReading.IsEmpty()
+		? 0
+		: FVoiceTextNormalizer::SplitGraphemeClusters(Target.NormalizedReading).Num();
+
+	auto EvaluateWindowForLength = [&](int32 RefLen)
+	{
+		if (RefLen <= 0)
+		{
+			return;
+		}
+		const int32 MinW = FMath::Max(1, FMath::RoundToInt(0.65f * RefLen));
+		const int32 MaxW = FMath::Max(MinW, FMath::RoundToInt(1.45f * RefLen));
+		const int32 MaxStart = FMath::Min(AllClusters.Num() - 1, MinClusterCursor + RefLen + 4);
+
+		for (int32 StartC = MinClusterCursor; StartC <= MaxStart; ++StartC)
+		{
+			const int32 Remaining = AllClusters.Num() - StartC;
+			const int32 ClampedMaxW = FMath::Min(MaxW, Remaining);
+			for (int32 WinLen = MinW; WinLen <= ClampedMaxW; ++WinLen)
+			{
+				FString Slice;
+				Slice.Reserve(WinLen * 2);
+				for (int32 k = 0; k < WinLen; ++k)
+				{
+					Slice += AllClusters[StartC + k];
+				}
+
+				const float Sim = ScoreTokenAgainstText(Target, Slice);
+				if (Sim > Best.Similarity || (FMath::IsNearlyEqual(Sim, Best.Similarity) && StartC < Best.StartClusterIdx))
+				{
+					Best.Similarity = Sim;
+					Best.StartClusterIdx = StartC;
+					Best.EndClusterIdx = StartC + WinLen;
+					Best.SpokenSnippet = MoveTemp(Slice);
+				}
+			}
+		}
+	};
+
+	EvaluateWindowForLength(SurfaceLen);
+	if (ReadingLen > 0 && ReadingLen != SurfaceLen)
+	{
+		EvaluateWindowForLength(ReadingLen);
+	}
+
+	return Best;
+}
+
+float FChantFuzzyTracker::ScoreTokenAgainstText(const FVoiceChantToken& Target, const FString& CandidateNorm) const
+{
+	float BestSim = FVoiceTextNormalizer::ComputeWeightedSimilarity(
+		Target.NormalizedText,
+		CandidateNorm,
+		LanguageCode,
+		Config.ThaiToneMismatchCost);
+
+	if (!Target.NormalizedReading.IsEmpty())
+	{
+		const float ReadingSim = FVoiceTextNormalizer::ComputeWeightedSimilarity(
+			Target.NormalizedReading,
+			CandidateNorm,
+			LanguageCode,
+			Config.ThaiToneMismatchCost);
+		BestSim = FMath::Max(BestSim, ReadingSim);
+	}
+
+	if (Config.bEnablePhoneticMatching && FVoiceTextNormalizer::SplitGraphemeClusters(Target.NormalizedText).Num() >= 4)
+	{
+		const FString TargetPhon = FVoiceTextNormalizer::ComputePhoneticKey(Target.NormalizedText, LanguageCode);
+		const FString CandPhon = FVoiceTextNormalizer::ComputePhoneticKey(CandidateNorm, LanguageCode);
+		if (!TargetPhon.IsEmpty() && !CandPhon.IsEmpty())
+		{
+			const float PhonSim = FVoiceTextNormalizer::ComputeWeightedSimilarity(
+				TargetPhon,
+				CandPhon,
+				LanguageCode,
+				Config.ThaiToneMismatchCost) * Config.PhoneticMatchWeight;
+			BestSim = FMath::Max(BestSim, PhonSim);
+		}
+
+		if (!Target.NormalizedReading.IsEmpty())
+		{
+			const FString ReadingPhon = FVoiceTextNormalizer::ComputePhoneticKey(Target.NormalizedReading, LanguageCode);
+			if (!ReadingPhon.IsEmpty() && !CandPhon.IsEmpty())
+			{
+				const float ReadingPhonSim = FVoiceTextNormalizer::ComputeWeightedSimilarity(
+					ReadingPhon,
+					CandPhon,
+					LanguageCode,
+					Config.ThaiToneMismatchCost) * Config.PhoneticMatchWeight;
+				BestSim = FMath::Max(BestSim, ReadingPhonSim);
+			}
+		}
+	}
+
+	return BestSim;
+}
+
+void FChantFuzzyTracker::ApplyMatchedPowerBonus(const FVoiceChantToken& Token, float Similarity)
+{
+	const int32 GraphemeCount = FVoiceTextNormalizer::SplitGraphemeClusters(Token.NormalizedText).Num();
+	if (GraphemeCount < Config.MinGraphemesForPowerBonus)
+	{
+		return;
+	}
+
+	if (Config.bUniqueTokensOnlyForPowerBonus)
+	{
+		if (CreditedUniqueTokens.Contains(Token.NormalizedText))
+		{
+			return;
+		}
+		CreditedUniqueTokens.Add(Token.NormalizedText);
+	}
+
+	CurrentSpellPower += Config.PowerScalePerMatchedWord * Similarity;
+}
+
+void FChantFuzzyTracker::FinalizeResolution(bool bForceFizzle, TArray<FVoiceChantTrackerEvent>& OutEvents)
+{
+	bIsTerminated = true;
+	CurrentSpellPower = FMath::Clamp(CurrentSpellPower, Config.MinSpellPower, Config.MaxSpellPower);
+
+	const float Accuracy = GetAccuracyRatio();
+	bSucceeded = !bForceFizzle
+		&& (FailureCount <= Config.MaxAllowedMistakes)
+		&& (Accuracy >= Config.MinCompletionRatio);
+
+	FVoiceChantTrackerEvent TerminalEvent;
+	TerminalEvent.EventType = bSucceeded ? EVoiceChantEventType::ChantCompleted : EVoiceChantEventType::ChantFizzled;
+	TerminalEvent.TokenIndex = INDEX_NONE;
+	TerminalEvent.CurrentSpellPower = CurrentSpellPower;
+	TerminalEvent.AccuracyRatio = Accuracy;
+	TerminalEvent.TotalFailures = FailureCount;
+	TerminalEvent.bSucceeded = bSucceeded;
+	OutEvents.Add(MoveTemp(TerminalEvent));
+}
+
+FString FChantFuzzyTracker::FormatDebugStatusString() const
+{
+	if (Tokens.Num() == 0)
+	{
+		return TEXT("<no active test chant>");
+	}
+
+	FString Result;
+	for (int32 i = 0; i < Tokens.Num(); ++i)
+	{
+		const FVoiceChantToken& Tok = Tokens[i];
+		const TCHAR* Tag = TEXT("..");
+		switch (Tok.State)
+		{
+		case EVoiceTokenState::Correct: Tag = TEXT("OK"); break;
+		case EVoiceTokenState::Wrong: Tag = TEXT("FAIL"); break;
+		case EVoiceTokenState::InProgress: Tag = TEXT(">>"); break;
+		case EVoiceTokenState::Pending:
+		default: Tag = TEXT(".."); break;
+		}
+
+		if (i > 0)
+		{
+			Result += TEXT(" ");
+		}
+		Result += FString::Printf(TEXT("[%s]%s"), Tag, *Tok.DisplayText);
+	}
+
+	const TCHAR* StateStr = bIsTerminated ? (bSucceeded ? TEXT("CAST!") : TEXT("FIZZLED")) : TEXT("CHANTING");
+	Result += FString::Printf(
+		TEXT(" | %s | Power: %.2fx | Fails: %d/%d"),
+		StateStr,
+		CurrentSpellPower,
+		FailureCount,
+		Config.MaxAllowedMistakes);
+
+	return Result;
+}
