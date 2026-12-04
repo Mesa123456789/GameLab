@@ -160,28 +160,41 @@ void UVoiceRecognizerSubsystem::Tick(float DeltaTime)
 		}
 
 		ActiveChantElapsedSeconds += DeltaTime;
-		InferenceStepAccumulator += DeltaTime;
 
-		if (CurrentVAD == EVoiceVADState::Speech || CurrentVAD == EVoiceVADState::Hangover)
+		if (bPendingReleaseTailFlush)
 		{
-			const float StepInterval = FMath::Max(0.10f, ActiveSession.InferenceStepSeconds);
-			if (InferenceStepAccumulator >= StepInterval && VAD.HasActiveUtterance(0.25f))
+			ReleaseTailRemainingSeconds -= DeltaTime;
+			if (ReleaseTailRemainingSeconds <= 0.0f)
 			{
-				InferenceStepAccumulator = 0.0f;
-				bDispatchedAnySinceSpeechOnset = true;
-				DispatchWindow(false);
+				CompleteStopListening(true);
+				return;
 			}
 		}
-
-		if (ActiveSession.ActivationMode == EVoiceActivationMode::ToggleToChant)
+		else
 		{
-			if (VAD.ConsumeSpeechEndedFlag())
+			InferenceStepAccumulator += DeltaTime;
+
+			if (CurrentVAD == EVoiceVADState::Speech || CurrentVAD == EVoiceVADState::Hangover)
 			{
-				StopListening(true);
+				const float StepInterval = FMath::Max(0.10f, ActiveSession.InferenceStepSeconds);
+				if (InferenceStepAccumulator >= StepInterval && VAD.HasActiveUtterance(0.25f))
+				{
+					InferenceStepAccumulator = 0.0f;
+					bDispatchedAnySinceSpeechOnset = true;
+					DispatchWindow(false);
+				}
 			}
-			else if (ActiveChantElapsedSeconds >= ActiveVADConfig.MaxUtteranceSeconds)
+
+			if (ActiveSession.ActivationMode == EVoiceActivationMode::ToggleToChant)
 			{
-				StopListening(true);
+				if (VAD.ConsumeSpeechEndedFlag())
+				{
+					StopListening(true);
+				}
+				else if (ActiveChantElapsedSeconds >= ActiveVADConfig.MaxUtteranceSeconds)
+				{
+					StopListening(true);
+				}
 			}
 		}
 	}
@@ -554,8 +567,11 @@ bool UVoiceRecognizerSubsystem::StartListening(const FString& LanguageCode, cons
 {
 	if (bIsListening)
 	{
-		StopListening(false);
+		CompleteStopListening(false);
 	}
+
+	bPendingReleaseTailFlush = false;
+	ReleaseTailRemainingSeconds = 0.0f;
 
 	ActiveSession.SessionId = NextSessionId++;
 	ActiveSession.LanguageCode = LanguageCode.IsEmpty() ? TEXT("en") : LanguageCode.ToLower();
@@ -602,6 +618,30 @@ void UVoiceRecognizerSubsystem::StopListening(bool bFlushFinal)
 		return;
 	}
 
+	// Keep Push-to-Chant capture alive briefly after key release so WASAPI buffer lag never clips final syllables.
+	if (bFlushFinal && ActiveSession.ActivationMode == EVoiceActivationMode::PushToChant)
+	{
+		if (!bPendingReleaseTailFlush)
+		{
+			bPendingReleaseTailFlush = true;
+			ReleaseTailRemainingSeconds = PushToChantReleaseTailSeconds;
+		}
+		return;
+	}
+
+	CompleteStopListening(bFlushFinal);
+}
+
+void UVoiceRecognizerSubsystem::CompleteStopListening(bool bFlushFinal)
+{
+	bPendingReleaseTailFlush = false;
+	ReleaseTailRemainingSeconds = 0.0f;
+
+	if (!bIsListening)
+	{
+		return;
+	}
+
 	// Drain final buffered samples into VAD before closing the stream.
 	DrainScratchBuffer.Reset();
 	if (AudioCapture.DrainSamples16k(DrainScratchBuffer) > 0)
@@ -612,7 +652,7 @@ void UVoiceRecognizerSubsystem::StopListening(bool bFlushFinal)
 	AudioCapture.StopCapture();
 	bIsListening = false;
 
-	if (bFlushFinal && VAD.HasActiveUtterance(0.18f))
+	if (bFlushFinal && VAD.HasActiveUtterance(0.15f))
 	{
 		DispatchWindow(true);
 	}
@@ -714,8 +754,47 @@ void UVoiceRecognizerSubsystem::DispatchWindow(bool bIsFinal)
 	if (WindowScratchBuffer.Num() > 0)
 	{
 		TArray<float> AudioCopy = WindowScratchBuffer;
+		NormalizeAndPadAudioForWhisper(AudioCopy);
 		Active->SubmitAudioWindow(MoveTemp(AudioCopy), bIsFinal, ActiveSession.SessionId, NextSequenceNumber++);
 	}
+}
+
+void UVoiceRecognizerSubsystem::NormalizeAndPadAudioForWhisper(TArray<float>& InOutPcm16k)
+{
+	if (InOutPcm16k.Num() == 0)
+	{
+		return;
+	}
+
+	// 1. Utterance peak normalization (AGC) so quiet speech and loud shouts hit a consistent level.
+	float Peak = 0.0f;
+	for (const float Sample : InOutPcm16k)
+	{
+		Peak = FMath::Max(Peak, FMath::Abs(Sample));
+	}
+	if (Peak >= 0.015f)
+	{
+		const float Gain = FMath::Clamp(0.85f / Peak, 0.5f, 6.0f);
+		for (float& Sample : InOutPcm16k)
+		{
+			Sample = FMath::Clamp(Sample * Gain, -0.98f, 0.98f);
+		}
+	}
+
+	// 2. Pad with 250 ms lead silence + 350 ms tail silence (minimum 1.2s total) to prevent edge truncation.
+	constexpr int32 LeadSilenceSamples = 4000;   // 250 ms @ 16 kHz
+	constexpr int32 TailSilenceSamples = 5600;   // 350 ms @ 16 kHz
+	constexpr int32 MinTotalSamples = 19200;     // 1.2 s  @ 16 kHz
+
+	const int32 BaseTotal = LeadSilenceSamples + InOutPcm16k.Num() + TailSilenceSamples;
+	const int32 FinalTotal = FMath::Max(BaseTotal, MinTotalSamples);
+	const int32 EffectiveTail = FinalTotal - LeadSilenceSamples - InOutPcm16k.Num();
+
+	TArray<float> Padded;
+	Padded.SetNumZeroed(FinalTotal);
+	FMemory::Memcpy(Padded.GetData() + LeadSilenceSamples, InOutPcm16k.GetData(), InOutPcm16k.Num() * sizeof(float));
+	check(EffectiveTail >= TailSilenceSamples);
+	InOutPcm16k = MoveTemp(Padded);
 }
 
 void UVoiceRecognizerSubsystem::HandleBackendTranscript(const FVoiceTranscriptPacket& Packet)

@@ -201,6 +201,8 @@ private:
 	void HandleBackendStatus(EVoiceBackendState NewState, const FString& StatusMessage);
 	IVoiceRecognizerBackend* GetActiveBackend() const;
 	void DispatchWindow(bool bIsFinal);
+	void CompleteStopListening(bool bFlushFinal);
+	static void NormalizeAndPadAudioForWhisper(TArray<float>& InOutPcm16k);
 	bool IsGameViewportFocused() const;
 	void DrawDebugOverlay();
 
@@ -234,6 +236,7 @@ private:
 
 	bool bIsSubsystemInitialized = false;
 	bool bIsListening = false;
+	bool bPendingReleaseTailFlush = false;
 	bool bDebugOverlayEnabled = false;
 	bool bCaptureOnlyWhenViewportFocused = true;
 	bool bStreamerSafeSubtitles = false;
@@ -247,6 +250,8 @@ private:
 	int32 NextSequenceNumber = 1;
 	float InferenceStepAccumulator = 0.0f;
 	float ActiveChantElapsedSeconds = 0.0f;
+	float ReleaseTailRemainingSeconds = 0.0f;
+	static constexpr float PushToChantReleaseTailSeconds = 0.20f;
 	bool bDispatchedAnySinceSpeechOnset = false;
 
 	EVoiceVADState LastBroadcastVADState = EVoiceVADState::Silence;

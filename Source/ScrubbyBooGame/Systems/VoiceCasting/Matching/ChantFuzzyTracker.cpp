@@ -46,6 +46,63 @@ void FChantFuzzyTracker::ProcessTranscript(const FString& RawTranscript, bool bI
 		return;
 	}
 
+	if (!bIsFinal)
+	{
+		ProcessTranscriptInternal(RawTranscript, false, OutEvents);
+		return;
+	}
+
+	const bool bHadPriorPartialProgress = (CommittedTargetIdx > 0);
+	TArray<FVoiceChantTrackerEvent> IncrementalEvents;
+	ProcessTranscriptInternal(RawTranscript, true, IncrementalEvents);
+
+	// Hybrid recovery: if earlier noisy partials left us short of a clean full match,
+	// re-score the authoritative FINAL transcript cleanly from token 0 and adopt it if better.
+	if (bHadPriorPartialProgress && (!bSucceeded || FailureCount > 0 || MatchedCount < Tokens.Num()))
+	{
+		FChantFuzzyTracker CleanTracker = *this;
+		CleanTracker.CreditedUniqueTokens.Reset();
+		CleanTracker.CommittedTargetIdx = 0;
+		CleanTracker.ConsumedClusterIdx = 0;
+		CleanTracker.MatchedCount = 0;
+		CleanTracker.FailureCount = 0;
+		CleanTracker.CurrentSpellPower = Config.BaseSpellPower;
+		CleanTracker.bIsTerminated = false;
+		CleanTracker.bSucceeded = false;
+		for (FVoiceChantToken& Tok : CleanTracker.Tokens)
+		{
+			Tok.State = EVoiceTokenState::Pending;
+			Tok.MatchedSimilarity = 0.0f;
+			Tok.MatchedSpokenSnippet.Reset();
+		}
+
+		TArray<FVoiceChantTrackerEvent> CleanEvents;
+		CleanTracker.ProcessTranscriptInternal(RawTranscript, true, CleanEvents);
+
+		const bool bCleanBetter =
+			(CleanTracker.bSucceeded && !bSucceeded) ||
+			(CleanTracker.MatchedCount > MatchedCount) ||
+			(CleanTracker.MatchedCount == MatchedCount && CleanTracker.FailureCount < FailureCount) ||
+			(CleanTracker.MatchedCount == MatchedCount && CleanTracker.FailureCount == FailureCount && CleanTracker.CurrentSpellPower > CurrentSpellPower);
+
+		if (bCleanBetter)
+		{
+			*this = MoveTemp(CleanTracker);
+			OutEvents.Append(MoveTemp(CleanEvents));
+			return;
+		}
+	}
+
+	OutEvents.Append(MoveTemp(IncrementalEvents));
+}
+
+void FChantFuzzyTracker::ProcessTranscriptInternal(const FString& RawTranscript, bool bIsFinal, TArray<FVoiceChantTrackerEvent>& OutEvents)
+{
+	if (Tokens.Num() == 0 || bIsTerminated)
+	{
+		return;
+	}
+
 	const FString NormTranscript = FVoiceTextNormalizer::NormalizeString(RawTranscript, LanguageCode);
 	const TArray<FString> RawWords = FVoiceTextNormalizer::TokenizeSpokenWords(NormTranscript);
 
@@ -100,79 +157,83 @@ void FChantFuzzyTracker::ProcessTranscript(const FString& RawTranscript, bool bI
 			continue;
 		}
 
-		// Lookahead K tokens in case ASR dropped or mangled the current token so the chant never stalls.
-		int32 FoundLookaheadIdx = INDEX_NONE;
-		FCandidateMatch LookaheadMatch;
-		const int32 MaxLookIdx = FMath::Min(Tokens.Num() - 1, CommittedTargetIdx + Config.LookaheadTokens);
-
-		for (int32 LookIdx = CommittedTargetIdx + 1; LookIdx <= MaxLookIdx; ++LookIdx)
+		// Only apply lookahead skipping / WordFailed penalties on the authoritative FINAL transcript;
+		// noisy partial transcripts must never skip tokens or early-fizzle before speech ends.
+		if (bIsFinal)
 		{
-			const FCandidateMatch Candidate = FindBestMatchForToken(Tokens[LookIdx], WordSpans, AllClusters, ConsumedClusterIdx);
-			if (Candidate.Similarity >= Config.MatchSimilarityThreshold)
+			int32 FoundLookaheadIdx = INDEX_NONE;
+			FCandidateMatch LookaheadMatch;
+			const int32 MaxLookIdx = FMath::Min(Tokens.Num() - 1, CommittedTargetIdx + Config.LookaheadTokens);
+
+			for (int32 LookIdx = CommittedTargetIdx + 1; LookIdx <= MaxLookIdx; ++LookIdx)
 			{
-				FoundLookaheadIdx = LookIdx;
-				LookaheadMatch = Candidate;
-				break;
-			}
-		}
-
-		if (FoundLookaheadIdx != INDEX_NONE)
-		{
-			for (int32 SkipIdx = CommittedTargetIdx; SkipIdx < FoundLookaheadIdx; ++SkipIdx)
-			{
-				FVoiceChantToken& Skipped = Tokens[SkipIdx];
-				Skipped.State = EVoiceTokenState::Wrong;
-				Skipped.MatchedSimilarity = PrimaryMatch.Similarity;
-				Skipped.MatchedSpokenSnippet = PrimaryMatch.SpokenSnippet;
-
-				const bool bSoftFiller = Config.bSoftenShortFillerFailures
-					&& FVoiceTextNormalizer::IsShortFillerToken(Skipped.NormalizedText, LanguageCode);
-				if (!bSoftFiller)
+				const FCandidateMatch Candidate = FindBestMatchForToken(Tokens[LookIdx], WordSpans, AllClusters, ConsumedClusterIdx);
+				if (Candidate.Similarity >= Config.MatchSimilarityThreshold)
 				{
-					++FailureCount;
-					CurrentSpellPower -= Config.FizzlePowerPenalty;
-				}
-
-				FVoiceChantTrackerEvent FailEvent;
-				FailEvent.EventType = EVoiceChantEventType::WordFailed;
-				FailEvent.TokenIndex = SkipIdx;
-				FailEvent.TokenText = Skipped.DisplayText;
-				FailEvent.SpokenSnippet = PrimaryMatch.SpokenSnippet;
-				FailEvent.Similarity = PrimaryMatch.Similarity;
-				FailEvent.CurrentSpellPower = FMath::Clamp(CurrentSpellPower, Config.MinSpellPower, Config.MaxSpellPower);
-				FailEvent.AccuracyRatio = GetAccuracyRatio();
-				FailEvent.TotalFailures = FailureCount;
-				OutEvents.Add(MoveTemp(FailEvent));
-
-				if (FailureCount > Config.MaxAllowedMistakes)
-				{
-					FinalizeResolution(true, OutEvents);
-					return;
+					FoundLookaheadIdx = LookIdx;
+					LookaheadMatch = Candidate;
+					break;
 				}
 			}
 
-			FVoiceChantToken& MatchedLookToken = Tokens[FoundLookaheadIdx];
-			MatchedLookToken.State = EVoiceTokenState::Correct;
-			MatchedLookToken.MatchedSimilarity = LookaheadMatch.Similarity;
-			MatchedLookToken.MatchedSpokenSnippet = LookaheadMatch.SpokenSnippet;
+			if (FoundLookaheadIdx != INDEX_NONE)
+			{
+				for (int32 SkipIdx = CommittedTargetIdx; SkipIdx < FoundLookaheadIdx; ++SkipIdx)
+				{
+					FVoiceChantToken& Skipped = Tokens[SkipIdx];
+					Skipped.State = EVoiceTokenState::Wrong;
+					Skipped.MatchedSimilarity = PrimaryMatch.Similarity;
+					Skipped.MatchedSpokenSnippet = PrimaryMatch.SpokenSnippet;
 
-			ConsumedClusterIdx = FMath::Max(ConsumedClusterIdx, LookaheadMatch.EndClusterIdx);
-			++MatchedCount;
-			ApplyMatchedPowerBonus(MatchedLookToken, LookaheadMatch.Similarity);
+					const bool bSoftFiller = Config.bSoftenShortFillerFailures
+						&& FVoiceTextNormalizer::IsShortFillerToken(Skipped.NormalizedText, LanguageCode);
+					if (!bSoftFiller)
+					{
+						++FailureCount;
+						CurrentSpellPower -= Config.FizzlePowerPenalty;
+					}
 
-			FVoiceChantTrackerEvent MatchEvent;
-			MatchEvent.EventType = EVoiceChantEventType::WordMatched;
-			MatchEvent.TokenIndex = FoundLookaheadIdx;
-			MatchEvent.TokenText = MatchedLookToken.DisplayText;
-			MatchEvent.SpokenSnippet = LookaheadMatch.SpokenSnippet;
-			MatchEvent.Similarity = LookaheadMatch.Similarity;
-			MatchEvent.CurrentSpellPower = FMath::Clamp(CurrentSpellPower, Config.MinSpellPower, Config.MaxSpellPower);
-			MatchEvent.AccuracyRatio = GetAccuracyRatio();
-			MatchEvent.TotalFailures = FailureCount;
-			OutEvents.Add(MoveTemp(MatchEvent));
+					FVoiceChantTrackerEvent FailEvent;
+					FailEvent.EventType = EVoiceChantEventType::WordFailed;
+					FailEvent.TokenIndex = SkipIdx;
+					FailEvent.TokenText = Skipped.DisplayText;
+					FailEvent.SpokenSnippet = PrimaryMatch.SpokenSnippet;
+					FailEvent.Similarity = PrimaryMatch.Similarity;
+					FailEvent.CurrentSpellPower = FMath::Clamp(CurrentSpellPower, Config.MinSpellPower, Config.MaxSpellPower);
+					FailEvent.AccuracyRatio = GetAccuracyRatio();
+					FailEvent.TotalFailures = FailureCount;
+					OutEvents.Add(MoveTemp(FailEvent));
 
-			CommittedTargetIdx = FoundLookaheadIdx + 1;
-			continue;
+					if (FailureCount > Config.MaxAllowedMistakes)
+					{
+						FinalizeResolution(true, OutEvents);
+						return;
+					}
+				}
+
+				FVoiceChantToken& MatchedLookToken = Tokens[FoundLookaheadIdx];
+				MatchedLookToken.State = EVoiceTokenState::Correct;
+				MatchedLookToken.MatchedSimilarity = LookaheadMatch.Similarity;
+				MatchedLookToken.MatchedSpokenSnippet = LookaheadMatch.SpokenSnippet;
+
+				ConsumedClusterIdx = FMath::Max(ConsumedClusterIdx, LookaheadMatch.EndClusterIdx);
+				++MatchedCount;
+				ApplyMatchedPowerBonus(MatchedLookToken, LookaheadMatch.Similarity);
+
+				FVoiceChantTrackerEvent MatchEvent;
+				MatchEvent.EventType = EVoiceChantEventType::WordMatched;
+				MatchEvent.TokenIndex = FoundLookaheadIdx;
+				MatchEvent.TokenText = MatchedLookToken.DisplayText;
+				MatchEvent.SpokenSnippet = LookaheadMatch.SpokenSnippet;
+				MatchEvent.Similarity = LookaheadMatch.Similarity;
+				MatchEvent.CurrentSpellPower = FMath::Clamp(CurrentSpellPower, Config.MinSpellPower, Config.MaxSpellPower);
+				MatchEvent.AccuracyRatio = GetAccuracyRatio();
+				MatchEvent.TotalFailures = FailureCount;
+				OutEvents.Add(MoveTemp(MatchEvent));
+
+				CommittedTargetIdx = FoundLookaheadIdx + 1;
+				continue;
+			}
 		}
 
 		// Neither current nor lookahead matched yet: show InProgress on trailing partial without premature fizzle.

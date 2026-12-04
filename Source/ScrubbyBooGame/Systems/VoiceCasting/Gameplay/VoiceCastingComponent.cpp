@@ -813,6 +813,12 @@ void UVoiceCastingComponent::HandleSubsystemTranscript(const FVoiceTranscriptPac
 		}
 	}
 
+	if (bWaitingForFinalFlush && !Packet.bIsFinal)
+	{
+		// Wait for the authoritative FINAL flush (after the release tail) instead of resolving on an in-flight partial.
+		return;
+	}
+
 	if (Packet.bRejectedAsSilence || Packet.RawText.IsEmpty())
 	{
 		if (bWaitingForFinalFlush && Packet.bIsFinal)
@@ -829,7 +835,7 @@ void UVoiceCastingComponent::HandleSubsystemTranscript(const FVoiceTranscriptPac
 	OnPartialTranscriptUpdated.Broadcast(Packet.RawText, NormText);
 
 	TArray<FVoiceChantTrackerEvent> Events;
-	LocalTracker.ProcessTranscript(Packet.RawText, Packet.bIsFinal || bWaitingForFinalFlush, Events);
+	LocalTracker.ProcessTranscript(Packet.RawText, Packet.bIsFinal, Events);
 	ProcessTrackerEvents(Events, LocalPeakMicNormalized, true);
 }
 
@@ -1143,7 +1149,14 @@ void UVoiceCastingComponent::Server_ReportChantStep_Implementation(uint8 Session
 		return;
 	}
 
-	if (!ServerTokenRecordedFlags.IsValidIndex(TokenIndex) || ServerTokenRecordedFlags[TokenIndex] != 0)
+	if (!ServerTokenRecordedFlags.IsValidIndex(TokenIndex))
+	{
+		return;
+	}
+
+	const uint8 PreviousFlag = ServerTokenRecordedFlags[TokenIndex];
+	// Ignore duplicates, but allow a clean FINAL re-score to upgrade an earlier Wrong (2) slot to Correct (1).
+	if (PreviousFlag == 1 || (PreviousFlag == 2 && StepState != EVoiceTokenState::Correct))
 	{
 		return;
 	}
@@ -1164,6 +1177,17 @@ void UVoiceCastingComponent::Server_ReportChantStep_Implementation(uint8 Session
 
 	if (StepState == EVoiceTokenState::Correct)
 	{
+		if (PreviousFlag == 2)
+		{
+			const bool bWasSoftFiller = Rules
+				&& Rules->MatchConfig.bSoftenShortFillerFailures
+				&& ServerAuthoritativeTokens.IsValidIndex(TokenIndex)
+				&& FVoiceTextNormalizer::IsShortFillerToken(ServerAuthoritativeTokens[TokenIndex].NormalizedText, ReplicatedChantState.LanguageCode.ToString());
+			if (!bWasSoftFiller && ReplicatedChantState.FailedCount > 0)
+			{
+				ReplicatedChantState.FailedCount -= 1;
+			}
+		}
 		ReplicatedChantState.MatchedCount = FMath::Min<uint8>(ReplicatedChantState.TotalCount, ReplicatedChantState.MatchedCount + 1);
 	}
 	else
@@ -1508,32 +1532,21 @@ FString UVoiceCastingComponent::FormatWhisperPromptHint(const TArray<FVoiceChant
 		return FallbackText;
 	}
 
-	bool bHasRepeatedAdjacent = false;
-	for (int32 i = 1; i < Tokens.Num(); ++i)
+	// Deduplicate vocabulary hints ("Long Long" -> "Long") so Whisper knows the word without priming repetition loops.
+	TSet<FString> SeenNormalized;
+	TArray<FString> UniqueTerms;
+	UniqueTerms.Reserve(Tokens.Num());
+	for (const FVoiceChantToken& Token : Tokens)
 	{
-		if (Tokens[i].NormalizedText == Tokens[i - 1].NormalizedText)
+		const FString& Key = Token.NormalizedText.IsEmpty() ? Token.DisplayText : Token.NormalizedText;
+		if (!Key.IsEmpty() && !SeenNormalized.Contains(Key))
 		{
-			bHasRepeatedAdjacent = true;
-			break;
+			SeenNormalized.Add(Key);
+			UniqueTerms.Add(Token.DisplayText);
 		}
 	}
 
-	if (!bHasRepeatedAdjacent)
-	{
-		return FallbackText;
-	}
-
-	// Comma-separated prompt helps Whisper preserve repeated words ("Boom, Boom, Boom") instead of collapsing.
-	FString Joined;
-	for (int32 i = 0; i < Tokens.Num(); ++i)
-	{
-		if (i > 0)
-		{
-			Joined += TEXT(", ");
-		}
-		Joined += Tokens[i].DisplayText;
-	}
-	return Joined;
+	return UniqueTerms.Num() > 0 ? FString::Join(UniqueTerms, TEXT(" ")) : FallbackText;
 }
 
 bool UVoiceCastingComponent::ExceedsConsecutiveDuplicateLimit(const TArray<FVoiceChantToken>& Tokens, int32 MaxConsecutive)

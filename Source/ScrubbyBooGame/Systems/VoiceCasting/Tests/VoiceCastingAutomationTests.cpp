@@ -123,13 +123,42 @@ bool FVoiceTrackerEnglishSlidingWindowTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Middle skipped word marked Wrong"), LookaheadTracker.GetTokens()[1].State, EVoiceTokenState::Wrong);
 	TestEqual(TEXT("Third word matched via lookahead"), LookaheadTracker.GetTokens()[2].State, EVoiceTokenState::Correct);
 
-	// 4. Exceeding MaxAllowedMistakes triggers immediate ChantFizzled.
-	FChantFuzzyTracker FizzleTracker;
+	// 4. Exceeding MaxAllowedMistakes on a PARTIAL must NOT fizzle prematurely; FINAL resolves or fizzles cleanly.
+	FChantFuzzyTracker PartialSafeTracker;
 	Config.MaxAllowedMistakes = 1;
+	PartialSafeTracker.StartChant(TEXT("Alpha Beta Gamma Delta"), TEXT("en"), Config);
+	Events.Reset();
+	PartialSafeTracker.ProcessTranscript(TEXT("alpha wrong1 wrong2 delta"), false, Events);
+	TestFalse(TEXT("Noisy partial must not fizzle before FINAL"), PartialSafeTracker.IsTerminated());
+	Events.Reset();
+	PartialSafeTracker.ProcessTranscript(TEXT("alpha beta gamma delta"), true, Events);
+	TestTrue(TEXT("Clean FINAL after noisy partial succeeds via hybrid recovery"), PartialSafeTracker.IsTerminated() && PartialSafeTracker.DidSucceed());
+
+	FChantFuzzyTracker FizzleTracker;
 	FizzleTracker.StartChant(TEXT("Alpha Beta Gamma Delta"), TEXT("en"), Config);
 	Events.Reset();
-	FizzleTracker.ProcessTranscript(TEXT("alpha wrong1 wrong2 delta"), false, Events);
-	TestTrue(TEXT("Exceeded mistake budget fizzles immediately"), FizzleTracker.IsTerminated() && !FizzleTracker.DidSucceed());
+	FizzleTracker.ProcessTranscript(TEXT("alpha wrong1 wrong2 delta"), true, Events);
+	TestTrue(TEXT("Exceeded mistake budget on FINAL fizzles cleanly"), FizzleTracker.IsTerminated() && !FizzleTracker.DidSucceed());
+
+	// 5. Mid-word partial ("fire" -> "fireball") and repeated-word partial ("long" -> "long long" / "long long long").
+	FChantFuzzyTracker FireballTracker;
+	FireballTracker.StartChant(TEXT("Fireball"), TEXT("en"), Config);
+	Events.Reset();
+	FireballTracker.ProcessTranscript(TEXT("fire"), false, Events);
+	TestFalse(TEXT("Partial 'fire' waits for full 'fireball'"), FireballTracker.IsTerminated());
+	TestEqual(TEXT("Partial 'fire' shows InProgress"), FireballTracker.GetTokens()[0].State, EVoiceTokenState::InProgress);
+	Events.Reset();
+	FireballTracker.ProcessTranscript(TEXT("fireball"), true, Events);
+	TestTrue(TEXT("Final 'fireball' succeeds cleanly"), FireballTracker.DidSucceed());
+
+	FChantFuzzyTracker RepeatLongTracker;
+	RepeatLongTracker.StartChant(TEXT("Long Long"), TEXT("en"), Config);
+	Events.Reset();
+	RepeatLongTracker.ProcessTranscript(TEXT("long"), false, Events);
+	TestFalse(TEXT("Single partial 'long' waits for second 'long'"), RepeatLongTracker.IsTerminated());
+	Events.Reset();
+	RepeatLongTracker.ProcessTranscript(TEXT("long long"), true, Events);
+	TestTrue(TEXT("Final 'long long' succeeds cleanly"), RepeatLongTracker.DidSucceed());
 
 	return true;
 }

@@ -65,6 +65,8 @@ private:
 		int32 ClusterEnd = 0;
 	};
 
+	void ProcessTranscriptInternal(const FString& RawTranscript, bool bIsFinal, TArray<FVoiceChantTrackerEvent>& OutEvents);
+
 	FCandidateMatch FindBestMatchForToken(
 		const FVoiceChantToken& Target,
 		const TArray<FSpokenWordSpan>& WordSpans,

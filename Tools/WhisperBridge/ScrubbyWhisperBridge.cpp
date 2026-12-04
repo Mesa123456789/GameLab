@@ -172,6 +172,11 @@ extern "C"
 		Params.single_segment = true;
 		Params.suppress_blank = true;
 		Params.suppress_nst = true;
+		Params.temperature = 0.0f;
+		Params.temperature_inc = 0.0f;
+		Params.no_speech_thold = 0.75f;
+		Params.entropy_thold = 2.6f;
+		Params.max_tokens = 48;
 		Params.print_special = false;
 		Params.print_progress = false;
 		Params.print_realtime = false;
@@ -179,12 +184,20 @@ extern "C"
 		Params.abort_callback = &BridgeAbortCallback;
 		Params.abort_callback_user_data = Instance;
 
-		// Shrink encoder audio_ctx to match actual spoken duration instead of padding to 30 seconds.
-		const double DurationSec = static_cast<double>(num_samples) / 16000.0;
-		const int RequiredFrames = static_cast<int>(std::ceil(DurationSec * 50.0)) + 64;
-		const int RoundedCtx = ((RequiredFrames + 63) / 64) * 64;
-		const int ClampedCtx = std::clamp(RoundedCtx, 128, 1500);
-		Params.audio_ctx = (ClampedCtx >= 1500) ? 0 : ClampedCtx;
+		// Use full 30s encoder context on GPU for maximum accuracy; on CPU keep a safe 512-frame floor
+		// so short 1s incantations do not suffer positional-embedding truncation or repetition loops.
+		if (Instance->bUsingGpu)
+		{
+			Params.audio_ctx = 0;
+		}
+		else
+		{
+			const double DurationSec = static_cast<double>(num_samples) / 16000.0;
+			const int RequiredFrames = static_cast<int>(std::ceil(DurationSec * 50.0)) + 64;
+			const int RoundedCtx = ((RequiredFrames + 63) / 64) * 64;
+			const int ClampedCtx = std::clamp(RoundedCtx, 512, 1500);
+			Params.audio_ctx = (ClampedCtx >= 1500) ? 0 : ClampedCtx;
+		}
 
 		if (language_utf8 && language_utf8[0] != '\0')
 		{
