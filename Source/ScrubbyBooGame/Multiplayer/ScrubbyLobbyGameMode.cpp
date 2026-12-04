@@ -10,6 +10,8 @@
 #include "Multiplayer/ScrubbyLobbyPlayerState.h"
 #include "Multiplayer/ScrubbySessionSubsystem.h"
 #include "ScrubbyBooGame.h"
+#include "Systems/Progression/ScrubbyProgressionSubsystem.h"
+#include "Systems/Progression/ScrubbyShopCatalogDataAsset.h"
 
 AScrubbyLobbyGameMode::AScrubbyLobbyGameMode()
 {
@@ -42,6 +44,10 @@ void AScrubbyLobbyGameMode::BeginPlay()
 	if (AScrubbyLobbyGameState* LobbyGS = GetGameState<AScrubbyLobbyGameState>())
 	{
 		LobbyGS->ConfigureLobbyInfo(RoomName, EffectiveMax, bAllowSoloHostStart);
+		if (DefaultShopCatalog)
+		{
+			LobbyGS->ServerSetShopCatalog(DefaultShopCatalog);
+		}
 	}
 }
 
@@ -103,6 +109,17 @@ void AScrubbyLobbyGameMode::PostLogin(APlayerController* NewPlayer)
 
 void AScrubbyLobbyGameMode::Logout(AController* Exiting)
 {
+	if (Exiting && Exiting->PlayerState)
+	{
+		if (AScrubbyLobbyGameState* LobbyGS = GetGameState<AScrubbyLobbyGameState>())
+		{
+			if (!LobbyGS->IsMatchStarting())
+			{
+				LobbyGS->ServerRemoveAllItemsForPlayer(Exiting->PlayerState->GetPlayerId());
+			}
+		}
+	}
+
 	BP_OnPlayerLeftLobby(Exiting);
 
 	Super::Logout(Exiting);
@@ -127,7 +144,12 @@ bool AScrubbyLobbyGameMode::TryStartMatch(const FString& OverrideMatchMapPath)
 		return false;
 	}
 
-	FString TargetMap = OverrideMatchMapPath.TrimStartAndEnd().IsEmpty() ? DefaultMatchMapPath : OverrideMatchMapPath.TrimStartAndEnd();
+	FString TargetMap = OverrideMatchMapPath.TrimStartAndEnd();
+	if (TargetMap.IsEmpty())
+	{
+		const FString BoardMap = LobbyGS->GetSelectedMapPath().TrimStartAndEnd();
+		TargetMap = BoardMap.IsEmpty() ? DefaultMatchMapPath : BoardMap;
+	}
 	FString CleanMap;
 	if (TargetMap.Split(TEXT("?"), &CleanMap, nullptr))
 	{
@@ -149,6 +171,48 @@ bool AScrubbyLobbyGameMode::TryStartMatch(const FString& OverrideMatchMapPath)
 	}
 
 	LobbyGS->SetMatchStarting(true);
+
+	// Commit Loadout deductions to each player's Storage SaveGame and queue items for the match spawner.
+	for (APlayerState* PS : LobbyGS->PlayerArray)
+	{
+		AScrubbyLobbyPlayerState* LobbyPS = Cast<AScrubbyLobbyPlayerState>(PS);
+		if (!LobbyPS)
+		{
+			continue;
+		}
+
+		bool bConsumedAny = false;
+		for (const FScrubbyMissionLoadoutEntry& Entry : LobbyGS->GetMissionLoadout())
+		{
+			if (Entry.OwnerPlayerId == LobbyPS->GetPlayerId() && Entry.Quantity > 0)
+			{
+				if (LobbyPS->ServerConsumeStorageItem(Entry.ItemId, Entry.Quantity))
+				{
+					bConsumedAny = true;
+				}
+			}
+		}
+
+		if (bConsumedAny)
+		{
+			if (AScrubbyLobbyPlayerController* LobbyPC = Cast<AScrubbyLobbyPlayerController>(LobbyPS->GetPlayerController()))
+			{
+				LobbyPC->Client_ApplyAuthoritativeProgression(LobbyPS->GetProgressionData());
+			}
+		}
+	}
+
+	if (UGameInstance* GI = GetGameInstance())
+	{
+		if (UScrubbyProgressionSubsystem* ProgSub = GI->GetSubsystem<UScrubbyProgressionSubsystem>())
+		{
+			UScrubbyShopCatalogDataAsset* EffectiveCatalog = LobbyGS->GetShopCatalog()
+				? LobbyGS->GetShopCatalog()
+				: DefaultShopCatalog.Get();
+			ProgSub->ServerSetPendingMissionLoadout(LobbyGS->GetMissionLoadout(), EffectiveCatalog);
+		}
+	}
+
 	PendingTravelMapPath = TargetMap;
 
 	UWorld* World = GetWorld();

@@ -44,6 +44,22 @@ public:
 	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "ScrubbyBoo|Cleaning")
 	void RegisterCleanable(UScrubbyCleanableComponent* Cleanable);
 
+	/** Server-only check verifying whether additional re-dirty weight and rollback stay within the round cap. */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|Cleaning|Redirty")
+	bool CanAcceptRedirtyWeight(float AdditionalWeight, float EstimatedRollbackPercent = 0.0f) const;
+
+	/** Server-only budget-capped re-dirty of an existing cleanable. Returns true if applied. */
+	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "ScrubbyBoo|Cleaning|Redirty")
+	bool TryRedirtyCleanable(UScrubbyCleanableComponent* Cleanable, float NewProgress = 0.0f, bool bBypassCooldown = false);
+
+	/** Server-only budget-capped registration for a newly spawned re-dirty cleanable (e.g., kicked trash or broken prop). */
+	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "ScrubbyBoo|Cleaning|Redirty")
+	bool TryRegisterDynamicRedirtyCleanable(UScrubbyCleanableComponent* Cleanable);
+
+	/** Server-only deterministic 1-4 player task scaling (1P=45%, 2P=65%, 3P=85%, 4P=100%) using Seed. */
+	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "ScrubbyBoo|Cleaning")
+	void ServerApplyPlayerCountScalingAndSeed(int32 PlayerCount, int32 Seed);
+
 	/** Returns the latest replicated categorized cleaning progress snapshot. */
 	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|Cleaning")
 	const FScrubbyCleaningProgress& GetCleaningProgress() const { return CleaningProgress; }
@@ -73,6 +89,14 @@ protected:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Cleaning")
 	bool bAutoScanWorldOnBeginPlay = true;
 
+	/** Maximum fraction of initial base task weight that ghosts/spills/breaks can re-dirty per round (GDD: 10-15%). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Cleaning|Redirty", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float MaxRedirtyBudgetRatio = 0.15f;
+
+	/** Maximum overall percentage points a single re-dirty event is allowed to roll back (GDD: <= 5%). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Cleaning|Redirty", meta = (ClampMin = "0.0", ClampMax = "100.0"))
+	float MaxProgressRollbackPerEvent = 5.0f;
+
 	/** Replicated snapshot of total and remaining counts per category. */
 	UPROPERTY(ReplicatedUsing = OnRep_CleaningProgress, BlueprintReadOnly, Category = "ScrubbyBoo|Cleaning")
 	FScrubbyCleaningProgress CleaningProgress;
@@ -83,6 +107,12 @@ protected:
 	UFUNCTION()
 	void HandleCleanableCompleted(AActor* CleanableActor, EScrubbyDirtType CompletedDirtType);
 
+	UFUNCTION()
+	void HandleCleanableProgressChanged(float NewProgress);
+
+	UFUNCTION()
+	void HandleCleanableRedirtied(AActor* CleanableActor, EScrubbyDirtType DirtType, float NewProgress);
+
 private:
 	void RecalculateCountsFromRegistered();
 	bool HasOwnerAuthority() const;
@@ -90,4 +120,6 @@ private:
 
 	TSet<TWeakObjectPtr<UScrubbyCleanableComponent>> RegisteredCleanables;
 	bool bAllCompletedBroadcasted = false;
+	float InitialBaseTotalWeight = 0.0f;
+	float AccumulatedRedirtyWeight = 0.0f;
 };

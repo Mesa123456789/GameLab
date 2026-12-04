@@ -8,6 +8,7 @@
 #include "GameFramework/Pawn.h"
 #include "Net/UnrealNetwork.h"
 #include "Systems/Cleaning/ScrubbyCleanableComponent.h"
+#include "Systems/VoiceCasting/Gameplay/VoiceCastingComponent.h"
 
 UScrubbyCleaningToolComponent::UScrubbyCleaningToolComponent()
 {
@@ -22,6 +23,47 @@ void UScrubbyCleaningToolComponent::GetLifetimeReplicatedProps(TArray<FLifetimeP
 	DOREPLIFETIME(UScrubbyCleaningToolComponent, CurrentHolder);
 	DOREPLIFETIME(UScrubbyCleaningToolComponent, HeldHandCount);
 	DOREPLIFETIME(UScrubbyCleaningToolComponent, bIsCleaningActive);
+	DOREPLIFETIME(UScrubbyCleaningToolComponent, ToolLevel);
+}
+
+void UScrubbyCleaningToolComponent::ServerSetToolLevel(int32 NewLevel)
+{
+	if (!HasOwnerAuthority())
+	{
+		return;
+	}
+
+	const int32 ClampedLevel = FMath::Clamp(NewLevel, 1, 3);
+	if (ToolLevel == ClampedLevel)
+	{
+		return;
+	}
+
+	ToolLevel = ClampedLevel;
+	OnRep_ToolLevel();
+}
+
+float UScrubbyCleaningToolComponent::GetEffectiveCleaningDuration() const
+{
+	const float BaseDuration = FMath::Max(CleaningDuration, 0.05f);
+	if (ToolLevel <= 1)
+	{
+		return BaseDuration;
+	}
+
+	if (TargetDirtType == EScrubbyDirtType::Stain)
+	{
+		// Lv.2 and Lv.3 Mop both reduce strokes from 3 -> 2 (Lv.3 additionally unlocks Counter-Swing).
+		return FMath::Max(0.05f, BaseDuration * MopLv2DurationMultiplier);
+	}
+
+	const float SpeedMult = (ToolLevel >= 3) ? BroomLv3SpeedMultiplier : BroomLv2SpeedMultiplier;
+	return FMath::Max(0.05f, BaseDuration / FMath::Max(SpeedMult, 0.1f));
+}
+
+void UScrubbyCleaningToolComponent::OnRep_ToolLevel()
+{
+	OnToolLevelChanged.Broadcast(ToolLevel);
 }
 
 void UScrubbyCleaningToolComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
@@ -183,6 +225,17 @@ void UScrubbyCleaningToolComponent::PerformServerCleaningTick()
 		return;
 	}
 
+	// GDD §06: Players can walk while chanting, but cannot scrub stains/cobwebs during active voice casting.
+	if (const UVoiceCastingComponent* VoiceCast = CurrentHolder->FindComponentByClass<UVoiceCastingComponent>())
+	{
+		const EVoiceChantPhase ChantPhase = VoiceCast->GetReplicatedChantState().Phase;
+		if (ChantPhase == EVoiceChantPhase::Chanting || ChantPhase == EVoiceChantPhase::Casting)
+		{
+			SetCleaningActiveOnServer(false);
+			return;
+		}
+	}
+
 	UPrimitiveComponent* Zone = CleanZoneComponent.Get();
 	if (!IsValid(Zone))
 	{
@@ -193,7 +246,7 @@ void UScrubbyCleaningToolComponent::PerformServerCleaningTick()
 	TArray<AActor*> OverlappingActors;
 	Zone->GetOverlappingActors(OverlappingActors);
 
-	const float DeltaProgress = CleaningInterval / FMath::Max(CleaningDuration, 0.05f);
+	const float DeltaProgress = CleaningInterval / GetEffectiveCleaningDuration();
 	bool bCleanedAnyThisTick = false;
 
 	for (AActor* OverlapActor : OverlappingActors)

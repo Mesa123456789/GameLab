@@ -13,8 +13,10 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnScrubbyPlayerRagdollChanged, bool
 class AActor;
 class AController;
 class APlayerController;
+class UScrubbyDurabilityComponent;
 class UScrubbyGrabSyncComponent;
 class UScrubbyPlayerPhysicsComponent;
+class UScrubbyRevivalComponent;
 struct FMinimalViewInfo;
 
 /**
@@ -63,6 +65,14 @@ public:
 	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|Player")
 	bool IsRecoveringFromRagdoll() const { return bIsRecoveringFromRagdoll; }
 
+	/** Returns true during the post-recovery anti-fall grace period (GDD: ~2s). */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|Player")
+	bool IsRagdollImmune() const;
+
+	/** Owning client / server call to submit a QTE input when trapped in a Puppet Tug-of-War. */
+	UFUNCTION(BlueprintCallable, Category = "ScrubbyBoo|Player")
+	void SubmitPuppetSkillCheckInput();
+
 	/** Returns the replicated grab/IK synchronization component owned by this player base. */
 	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|Player")
 	UScrubbyGrabSyncComponent* GetGrabSyncComponent() const { return GrabSyncComponent; }
@@ -70,6 +80,14 @@ public:
 	/** Returns the upper-body physics and camera head-look component owned by this player base. */
 	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|Player")
 	UScrubbyPlayerPhysicsComponent* GetPlayerPhysicsComponent() const { return PlayerPhysicsComponent; }
+
+	/** Returns the replicated 3-step durability and Soul-Detached component owned by this player base. */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|Player")
+	UScrubbyDurabilityComponent* GetDurabilityComponent() const { return DurabilityComponent; }
+
+	/** Returns the replicated Spirit Form and Revival Ritual component owned by this player base. */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|Player")
+	UScrubbyRevivalComponent* GetRevivalComponent() const { return RevivalComponent; }
 
 	/** Convenience Blueprint check returning true only on the machine locally controlling this pawn. */
 	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|Player")
@@ -86,6 +104,14 @@ protected:
 	/** Manages proxy-safe upper-body physics, head mass override, camera head-look, and crouch damping. */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "ScrubbyBoo|Player")
 	TObjectPtr<UScrubbyPlayerPhysicsComponent> PlayerPhysicsComponent;
+
+	/** Replicated 3-step player durability and Soul-Detached state component. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "ScrubbyBoo|Player")
+	TObjectPtr<UScrubbyDurabilityComponent> DurabilityComponent;
+
+	/** Replicated Spirit Form and Revival Ritual component. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "ScrubbyBoo|Player")
+	TObjectPtr<UScrubbyRevivalComponent> RevivalComponent;
 
 	/** When true, the server automatically drops all held actors if this pawn is unpossessed (e.g., disconnect/death). */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Player")
@@ -171,6 +197,10 @@ protected:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Player", meta = (ClampMin = "0.0", ClampMax = "2.0"))
 	float RagdollGetUpDuration = 0.55f;
 
+	/** Grace period (seconds) after standing up from ragdoll during which repeat ragdoll knockdowns are blocked (GDD: ~2s). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Player", meta = (ClampMin = "0.0", ClampMax = "10.0"))
+	float PostRecoveryRagdollImmunityDuration = 2.0f;
+
 	/** Bone name tracked for pelvis velocity, capsule sync, and camera focus during ragdoll. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Player")
 	FName RagdollPelvisBoneName = FName(TEXT("pelvis"));
@@ -214,11 +244,26 @@ protected:
 	UFUNCTION(BlueprintImplementableEvent, Category = "ScrubbyBoo|Player")
 	void BP_OnRagdollStateChanged(bool bNewRagdolled);
 
+	/** Cosmetic Blueprint hook fired on Server and Clients when player durability steps change. */
+	UFUNCTION(BlueprintImplementableEvent, Category = "ScrubbyBoo|Player")
+	void BP_OnDurabilityChanged(int32 NewDurability, int32 MaxDurability, int32 Delta);
+
+	/** Cosmetic Blueprint hook fired on Server and Clients when player enters or exits Soul-Detached state. */
+	UFUNCTION(BlueprintImplementableEvent, Category = "ScrubbyBoo|Player")
+	void BP_OnSoulDetachedChanged(bool bNewSoulDetached);
+
+	/** Cosmetic Blueprint hook fired on Server and Clients when player enters or exits Spirit Form. */
+	UFUNCTION(BlueprintImplementableEvent, Category = "ScrubbyBoo|Player")
+	void BP_OnSpiritFormChanged(bool bInSpiritForm);
+
 	UFUNCTION(NetMulticast, Unreliable)
 	void Multicast_PlayToolBonkFeedback(FVector_NetQuantize10 ImpactLocation, FVector_NetQuantize10 BonkDirection, float SwingSpeed);
 
 	UFUNCTION(NetMulticast, Unreliable)
 	void Multicast_PlaySoftBrushJiggle(FVector_NetQuantize10 BrushDirection, float JiggleSpeed);
+
+	UFUNCTION(Server, Reliable)
+	void Server_SubmitPuppetSkillCheckInput();
 
 private:
 	void TryDispatchLocalPlayerReady(APlayerController* LocalController);
@@ -244,6 +289,15 @@ private:
 	UFUNCTION()
 	void HandleHeldItemImpact(const FScrubbySwingImpactInfo& ImpactInfo);
 
+	UFUNCTION()
+	void HandleDurabilityChanged(int32 NewDurability, int32 MaxDurability, int32 Delta);
+
+	UFUNCTION()
+	void HandleSoulDetachedChanged(bool bNewSoulDetached);
+
+	UFUNCTION()
+	void HandleSpiritFormChanged(bool bInSpiritForm);
+
 	bool bHasFiredLocalPlayerReady = false;
 	FTransform CachedMeshRelativeTransform = FTransform::Identity;
 	ECollisionEnabled::Type CachedMeshCollisionEnabled = ECollisionEnabled::QueryOnly;
@@ -264,4 +318,5 @@ private:
 	FVector RecoveryStartCameraLoc = FVector::ZeroVector;
 	FRotator RecoveryStartCameraRot = FRotator::ZeroRotator;
 	double LastSoftBrushJiggleTime = -1.0;
+	double RagdollImmunityEndTime = -1.0;
 };

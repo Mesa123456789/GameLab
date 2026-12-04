@@ -9,6 +9,7 @@
 
 class AController;
 class APlayerController;
+class UScrubbyShopCatalogDataAsset;
 
 /**
  * Server-authoritative GameMode for the walkable 3D Lobby.
@@ -31,9 +32,9 @@ protected:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Lobby")
 	FString DefaultMatchMapPath = TEXT("/Game/ScrubbyBoo/Maps/Lvl_Main");
 
-	/** Fallback max player limit when opened directly in PIE without CreateSession. */
+	/** Fallback max player limit when opened directly in PIE without CreateSession (GDD: 1-4 players). */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Lobby", meta = (ClampMin = "1", ClampMax = "16"))
-	int32 MaxLobbyPlayers = 6;
+	int32 MaxLobbyPlayers = 4;
 
 	/** Allows a solo listen-server host to start immediately for fast testing. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Lobby")
@@ -46,6 +47,10 @@ protected:
 	/** Brief delay before ServerTravel so clients receive OnMatchStarting UI cues cleanly. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Lobby", meta = (ClampMin = "0.0", ClampMax = "10.0"))
 	float StartTravelDelaySeconds = 0.5f;
+
+	/** Shop Catalog DataAsset published to AScrubbyLobbyGameState on BeginPlay (assign DA_ShopCatalog in BP_LobbyGameMode). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Shop")
+	TObjectPtr<UScrubbyShopCatalogDataAsset> DefaultShopCatalog;
 
 	/** Blueprint hook fired on the server when a player joins the lobby. */
 	UFUNCTION(BlueprintImplementableEvent, Category = "ScrubbyBoo|Lobby")

@@ -460,6 +460,17 @@ enum class EVoiceChantPhase : uint8
 	Cooldown UMETA(DisplayName = "Cooldown")
 };
 
+/** High-level voice feedback cues for UMG prompts (GDD §07 / §16). */
+UENUM(BlueprintType)
+enum class EVoiceChantFeedbackReason : uint8
+{
+	None               UMETA(DisplayName = "None"),
+	Detected           UMETA(DisplayName = "Phrase Detected"),
+	Casting            UMETA(DisplayName = "Casting"),
+	Hoarse             UMETA(DisplayName = "Hoarse (Cannot Repeat Yet)"),
+	TooLateToInterrupt UMETA(DisplayName = "Detected Too Late To Interrupt")
+};
+
 /** Default or custom language incantation preset with optional phonetic reading (e.g. Japanese Kana). */
 USTRUCT(BlueprintType)
 struct SCRUBBYBOOGAME_API FVoiceIncantationPreset
@@ -594,4 +605,8 @@ struct SCRUBBYBOOGAME_API FVoiceSpellCastContext
 	/** How the spell was cast (Voice, No-Mic Hold, or No-Mic Typed). */
 	UPROPERTY(BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting")
 	EVoiceCastInputMode CastInputMode = EVoiceCastInputMode::Voice;
+
+	/** Estimated syllable count of the spoken incantation (scales Push Spell 2m/3m/5m range). */
+	UPROPERTY(BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting")
+	int32 SyllableCount = 0;
 };

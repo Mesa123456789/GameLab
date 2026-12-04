@@ -40,11 +40,11 @@ public:
 
 protected:
 	/** Replicated cleaning progress (0..1) and completion state component. */
-	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "ScrubbyBoo|Cleaning")
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "ScrubbyBoo|Components")
 	TObjectPtr<UScrubbyCleanableComponent> CleanableComponent;
 
 	/** When true and CleanableComponent DirtType is Garbage, automatically enables Movable + ReplicateMovement for physics pickup sync. */
-	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Cleaning")
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Replication")
 	bool bAutoReplicateMovementForGarbage = true;
 
 	/** Blueprint hook fired on Server and all Clients whenever normalized CleaningProgress (0..1) changes (update material opacity here). */

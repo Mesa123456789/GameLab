@@ -12,6 +12,9 @@
 #include "Perception/AISense_Hearing.h"
 #include "Systems/AI/GazeDetectionComponent.h"
 #include "Systems/AI/ScrubbyGhostAIController.h"
+#include "Systems/AI/ScrubbyGhostBehaviorBase.h"
+#include "Systems/Cleaning/ScrubbyCleaningToolComponent.h"
+#include "Systems/Player/ScrubbyDurabilityComponent.h"
 
 AScrubbyGhostCharacter::AScrubbyGhostCharacter()
 {
@@ -225,6 +228,86 @@ bool AScrubbyGhostCharacter::StunGhost(float OverrideDuration)
 	return true;
 }
 
+bool AScrubbyGhostCharacter::IsInCounterWindow() const
+{
+	if (const UScrubbyGhostBehaviorBase* BehaviorComp = FindComponentByClass<UScrubbyGhostBehaviorBase>())
+	{
+		if (BehaviorComp->HandlesCustomAI())
+		{
+			return BehaviorComp->IsInCustomCounterWindow();
+		}
+	}
+
+	if (CurrentGhostState != EScrubbyGhostState::Attack)
+	{
+		return false;
+	}
+
+	const bool bAllowWarning = GhostConfig ? GhostConfig->bCanStunDuringWarning : true;
+	const bool bAllowRecovery = GhostConfig ? GhostConfig->bCanStunDuringRecovery : true;
+	return (CurrentAttackPhase == EScrubbyGhostAttackPhase::Warning && bAllowWarning)
+		|| (CurrentAttackPhase == EScrubbyGhostAttackPhase::Recovery && bAllowRecovery);
+}
+
+bool AScrubbyGhostCharacter::CanInterruptRevivalRitual() const
+{
+	if (CurrentGhostState == EScrubbyGhostState::Disabled || CurrentGhostState == EScrubbyGhostState::Stunned)
+	{
+		return false;
+	}
+
+	if (const UScrubbyGhostBehaviorBase* BehaviorComp = FindComponentByClass<UScrubbyGhostBehaviorBase>())
+	{
+		return BehaviorComp->CanInterruptRevivalRitual();
+	}
+
+	return true;
+}
+
+bool AScrubbyGhostCharacter::HasCustomBehaviorController() const
+{
+	const UScrubbyGhostBehaviorBase* BehaviorComp = FindComponentByClass<UScrubbyGhostBehaviorBase>();
+	return BehaviorComp && BehaviorComp->HandlesCustomAI();
+}
+
+bool AScrubbyGhostCharacter::TryPushStaggerGhost(FVector PushDirection, float PushDistanceCm, bool bInterruptTelegraph)
+{
+	if (!HasAuthority() || CurrentGhostState == EScrubbyGhostState::Disabled)
+	{
+		return false;
+	}
+
+	FVector Dir = PushDirection;
+	Dir.Z = 0.0f;
+	if (!Dir.Normalize())
+	{
+		Dir = -GetActorForwardVector();
+		Dir.Z = 0.0f;
+		Dir.Normalize();
+	}
+
+	// Convert target push distance (200..500 cm) to horizontal launch speed.
+	const float LaunchSpeed = FMath::Clamp(PushDistanceCm * 2.4f, 350.0f, 1250.0f);
+	LaunchCharacter((Dir * LaunchSpeed) + FVector(0.0f, 0.0f, 90.0f), true, false);
+
+	bool bInterrupted = false;
+	if (UScrubbyGhostBehaviorBase* BehaviorComp = FindComponentByClass<UScrubbyGhostBehaviorBase>())
+	{
+		if (BehaviorComp->HandlesCustomAI())
+		{
+			bInterrupted = BehaviorComp->OnGhostPushedByChant(Dir, PushDistanceCm, bInterruptTelegraph);
+			return bInterrupted;
+		}
+	}
+
+	if (bInterruptTelegraph && CurrentGhostState == EScrubbyGhostState::Attack && CurrentAttackPhase == EScrubbyGhostAttackPhase::Warning)
+	{
+		bInterrupted = StunGhost();
+	}
+
+	return bInterrupted;
+}
+
 void AScrubbyGhostCharacter::HandleStunDurationFinished()
 {
 	if (!HasAuthority() || CurrentGhostState != EScrubbyGhostState::Stunned)
@@ -432,10 +515,35 @@ bool AScrubbyGhostCharacter::OnServerToolSwingImpact_Implementation(const FScrub
 	const FVector KnockbackVel = (KnockbackDir * (GhostBonkMaxKnockbackSpeed * SpeedAlpha)) + FVector(0.0f, 0.0f, GhostBonkUpwardHopSpeed);
 	LaunchCharacter(KnockbackVel, false, false);
 
-	bool bWasStunned = false;
-	if (ImpactInfo.SwingSpeed >= GhostBonkMinStunSwingSpeed)
+	bool bIsMopLv3 = false;
+	if (IsValid(ImpactInfo.SwungActor))
 	{
-		bWasStunned = StunGhost();
+		if (const UScrubbyCleaningToolComponent* ToolComp = ImpactInfo.SwungActor->FindComponentByClass<UScrubbyCleaningToolComponent>())
+		{
+			bIsMopLv3 = ToolComp->CanMopCounterSwing();
+		}
+	}
+
+	bool bWasStunned = false;
+	const bool bToolQualified = bAllowAnyToolStunForTesting || !bRequireMopLv3ForCounterStun || bIsMopLv3;
+	if (bToolQualified && ImpactInfo.SwingSpeed >= GhostBonkMinStunSwingSpeed && IsInCounterWindow())
+	{
+		if (UScrubbyGhostBehaviorBase* BehaviorComp = FindComponentByClass<UScrubbyGhostBehaviorBase>())
+		{
+			if (BehaviorComp->HandlesCustomAI())
+			{
+				BehaviorComp->OnGhostCountered();
+				bWasStunned = true;
+			}
+			else
+			{
+				bWasStunned = StunGhost();
+			}
+		}
+		else
+		{
+			bWasStunned = StunGhost();
+		}
 	}
 
 	Multicast_OnHitByTool(ImpactInfo.ImpactLocation, ImpactInfo.SwingSpeed, bWasStunned);
@@ -543,7 +651,20 @@ float AScrubbyGhostCharacter::GetCooldownStalkDistance() const { return GhostCon
 bool AScrubbyGhostCharacter::BP_CanTargetActor_Implementation(const AActor* Candidate) const
 {
 	const APawn* CandidatePawn = Cast<APawn>(Candidate);
-	return IsValid(CandidatePawn) && CandidatePawn->IsPlayerControlled();
+	if (!IsValid(CandidatePawn) || !CandidatePawn->IsPlayerControlled())
+	{
+		return false;
+	}
+
+	if (const UScrubbyDurabilityComponent* DurabilityComp = CandidatePawn->FindComponentByClass<UScrubbyDurabilityComponent>())
+	{
+		if (DurabilityComp->IsSoulDetached())
+		{
+			return false;
+		}
+	}
+
+	return true;
 }
 
 void AScrubbyGhostCharacter::ReportGhostNoise(UObject* WorldContextObject, FVector NoiseLocation, float Loudness, AActor* NoiseInstigator, float MaxRange)

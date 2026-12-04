@@ -6,12 +6,18 @@
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/World.h"
+#include "EngineUtils.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "Net/UnrealNetwork.h"
 #include "ScrubbyBooGame.h"
+#include "Systems/AI/ScrubbyGhostCharacter.h"
+#include "Systems/AI/ScrubbyPuppetBehaviorComponent.h"
 #include "Systems/Grab/ScrubbyGrabSyncComponent.h"
+#include "Systems/Mission/ScrubbyMissionPlayerState.h"
+#include "Systems/Player/ScrubbyDurabilityComponent.h"
 #include "Systems/Player/ScrubbyPlayerPhysicsComponent.h"
+#include "Systems/Revival/ScrubbyRevivalComponent.h"
 
 AScrubbyPlayerBase::AScrubbyPlayerBase()
 {
@@ -24,6 +30,8 @@ AScrubbyPlayerBase::AScrubbyPlayerBase()
 
 	GrabSyncComponent = CreateDefaultSubobject<UScrubbyGrabSyncComponent>(TEXT("GrabSyncComponent"));
 	PlayerPhysicsComponent = CreateDefaultSubobject<UScrubbyPlayerPhysicsComponent>(TEXT("PlayerPhysicsComponent"));
+	DurabilityComponent = CreateDefaultSubobject<UScrubbyDurabilityComponent>(TEXT("DurabilityComponent"));
+	RevivalComponent = CreateDefaultSubobject<UScrubbyRevivalComponent>(TEXT("RevivalComponent"));
 }
 
 void AScrubbyPlayerBase::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
@@ -43,6 +51,17 @@ void AScrubbyPlayerBase::BeginPlay()
 		GrabSyncComponent->OnScrubbingChanged.AddUniqueDynamic(this, &AScrubbyPlayerBase::HandleScrubbingChanged);
 		GrabSyncComponent->OnGrabRejected.AddUniqueDynamic(this, &AScrubbyPlayerBase::HandleGrabRejected);
 		GrabSyncComponent->OnHeldItemImpact.AddUniqueDynamic(this, &AScrubbyPlayerBase::HandleHeldItemImpact);
+	}
+
+	if (DurabilityComponent)
+	{
+		DurabilityComponent->OnDurabilityChanged.AddUniqueDynamic(this, &AScrubbyPlayerBase::HandleDurabilityChanged);
+		DurabilityComponent->OnSoulDetachedChanged.AddUniqueDynamic(this, &AScrubbyPlayerBase::HandleSoulDetachedChanged);
+	}
+
+	if (RevivalComponent)
+	{
+		RevivalComponent->OnSpiritFormChanged.AddUniqueDynamic(this, &AScrubbyPlayerBase::HandleSpiritFormChanged);
 	}
 
 	Super::BeginPlay();
@@ -249,6 +268,72 @@ void AScrubbyPlayerBase::HandleHeldItemImpact(const FScrubbySwingImpactInfo& Imp
 	BP_OnHeldItemImpact(ImpactInfo);
 }
 
+void AScrubbyPlayerBase::HandleDurabilityChanged(int32 NewDurability, int32 MaxDurability, int32 Delta)
+{
+	BP_OnDurabilityChanged(NewDurability, MaxDurability, Delta);
+}
+
+void AScrubbyPlayerBase::HandleSoulDetachedChanged(bool bNewSoulDetached)
+{
+	BP_OnSoulDetachedChanged(bNewSoulDetached);
+}
+
+void AScrubbyPlayerBase::HandleSpiritFormChanged(bool bInSpiritForm)
+{
+	BP_OnSpiritFormChanged(bInSpiritForm);
+}
+
+void AScrubbyPlayerBase::SubmitPuppetSkillCheckInput()
+{
+	if (!IsLocallyControlled())
+	{
+		return;
+	}
+
+	if (HasAuthority())
+	{
+		Server_SubmitPuppetSkillCheckInput_Implementation();
+	}
+	else
+	{
+		Server_SubmitPuppetSkillCheckInput();
+	}
+}
+
+void AScrubbyPlayerBase::Server_SubmitPuppetSkillCheckInput_Implementation()
+{
+	UWorld* World = GetWorld();
+	if (!HasAuthority() || !World)
+	{
+		return;
+	}
+
+	for (TActorIterator<AScrubbyGhostCharacter> It(World); It; ++It)
+	{
+		if (const AScrubbyGhostCharacter* Ghost = *It)
+		{
+			if (UScrubbyPuppetBehaviorComponent* Puppet = Ghost->FindComponentByClass<UScrubbyPuppetBehaviorComponent>())
+			{
+				if (Puppet->ServerSubmitSkillCheckInput(this))
+				{
+					return;
+				}
+			}
+		}
+	}
+}
+
+bool AScrubbyPlayerBase::IsRagdollImmune() const
+{
+	if (PostRecoveryRagdollImmunityDuration <= 0.0f || RagdollImmunityEndTime < 0.0)
+	{
+		return false;
+	}
+
+	const UWorld* World = GetWorld();
+	return World && World->GetTimeSeconds() < RagdollImmunityEndTime;
+}
+
 bool AScrubbyPlayerBase::OnServerToolSwingImpact_Implementation(const FScrubbySwingImpactInfo& ImpactInfo)
 {
 	if (!HasAuthority() || ImpactInfo.InstigatorPawn == this || bIsRagdolled || bIsRecoveringFromRagdoll)
@@ -272,14 +357,17 @@ bool AScrubbyPlayerBase::OnServerToolSwingImpact_Implementation(const FScrubbySw
 	KnockbackDir.Normalize();
 
 	if (bAllowRagdollOnBigBonk
+		&& !IsRagdollImmune()
 		&& ImpactInfo.SwingSpeed >= BigBonkRagdollMinSwingSpeed
 		&& ImpactInfo.SwingArcDistance >= BigBonkRagdollMinArcDistance)
 	{
 		const float LaunchHoriz = FMath::Clamp(ImpactInfo.SwingSpeed * 0.72f, 450.0f, RagdollMaxImpulseSpeed);
 		const FVector RagdollLaunch = (KnockbackDir * LaunchHoriz) + FVector(0.0f, 0.0f, RagdollUpwardImpulseSpeed);
-		ServerEnterRagdoll(RagdollLaunch, DefaultRagdollDuration);
-		Multicast_PlayToolBonkFeedback(ImpactInfo.ImpactLocation, KnockbackDir, ImpactInfo.SwingSpeed);
-		return true;
+		if (ServerEnterRagdoll(RagdollLaunch, DefaultRagdollDuration))
+		{
+			Multicast_PlayToolBonkFeedback(ImpactInfo.ImpactLocation, KnockbackDir, ImpactInfo.SwingSpeed);
+			return true;
+		}
 	}
 
 	const float Alpha = FMath::Clamp(ImpactInfo.SwingSpeed / FMath::Max(AllyBonkReferenceMaxSwingSpeed, 1.0f), 0.0f, 1.0f);
@@ -293,7 +381,7 @@ bool AScrubbyPlayerBase::OnServerToolSwingImpact_Implementation(const FScrubbySw
 
 bool AScrubbyPlayerBase::ServerEnterRagdoll(FVector LaunchImpulse, float Duration)
 {
-	if (!HasAuthority() || bIsRagdolled || bIsRecoveringFromRagdoll)
+	if (!HasAuthority() || bIsRagdolled || bIsRecoveringFromRagdoll || IsRagdollImmune())
 	{
 		return false;
 	}
@@ -308,6 +396,12 @@ bool AScrubbyPlayerBase::ServerEnterRagdoll(FVector LaunchImpulse, float Duratio
 	RagdollStartTime = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
 	bIsRagdolled = true;
 	OnRep_IsRagdolled();
+
+	if (AScrubbyMissionPlayerState* MissionPS = GetPlayerState<AScrubbyMissionPlayerState>())
+	{
+		MissionPS->ServerRecordFall();
+	}
+
 	return true;
 }
 
@@ -662,6 +756,14 @@ void AScrubbyPlayerBase::FinishRagdollRecovery()
 	if (PlayerPhysicsComponent)
 	{
 		PlayerPhysicsComponent->SetFullRagdollActive(false);
+	}
+
+	if (PostRecoveryRagdollImmunityDuration > 0.0f)
+	{
+		if (const UWorld* World = GetWorld())
+		{
+			RagdollImmunityEndTime = World->GetTimeSeconds() + static_cast<double>(PostRecoveryRagdollImmunityDuration);
+		}
 	}
 }
 

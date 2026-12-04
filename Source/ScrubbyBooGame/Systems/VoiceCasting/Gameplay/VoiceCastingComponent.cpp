@@ -8,6 +8,7 @@
 #include "GameFramework/Pawn.h"
 #include "Net/UnrealNetwork.h"
 #include "Systems/AI/ScrubbyGhostCharacter.h"
+#include "Systems/AI/ScrubbyNoblemanBehaviorComponent.h"
 #include "Systems/Player/ScrubbyPlayerBase.h"
 #include "Systems/VoiceCasting/Data/VoiceChantRulesDataAsset.h"
 #include "Systems/VoiceCasting/Data/VoiceSpellDefinitionDataAsset.h"
@@ -112,6 +113,7 @@ void UVoiceCastingComponent::GetLifetimeReplicatedProps(TArray<FLifetimeProperty
 	DOREPLIFETIME_CONDITION(UVoiceCastingComponent, ReplicatedChantState, COND_None);
 	DOREPLIFETIME_CONDITION(UVoiceCastingComponent, CustomIncantations, COND_None);
 	DOREPLIFETIME_CONDITION(UVoiceCastingComponent, CooldownEndServerTime, COND_OwnerOnly);
+	DOREPLIFETIME_CONDITION(UVoiceCastingComponent, HoarseEndServerTime, COND_OwnerOnly);
 }
 
 bool UVoiceCastingComponent::IsOwnerLocallyControlled() const
@@ -130,6 +132,141 @@ float UVoiceCastingComponent::GetRemainingCooldownSeconds() const
 		return FMath::Max(0.0f, CooldownEndServerTime - static_cast<float>(GetSyncedWorldTimeSeconds(World)));
 	}
 	return 0.0f;
+}
+
+bool UVoiceCastingComponent::IsHoarse() const
+{
+	return GetRemainingHoarseSeconds() > 0.0f;
+}
+
+float UVoiceCastingComponent::GetRemainingHoarseSeconds() const
+{
+	if (const UWorld* World = GetWorld())
+	{
+		return FMath::Max(0.0f, HoarseEndServerTime - static_cast<float>(GetSyncedWorldTimeSeconds(World)));
+	}
+	return 0.0f;
+}
+
+bool UVoiceCastingComponent::IsActivelyChanting() const
+{
+	return ReplicatedChantState.Phase == EVoiceChantPhase::Chanting || ReplicatedChantState.Phase == EVoiceChantPhase::Casting;
+}
+
+int32 UVoiceCastingComponent::EstimateSyllableCount(const FString& Text, FName LanguageCode)
+{
+	const FString Trimmed = Text.TrimStartAndEnd();
+	if (Trimmed.IsEmpty())
+	{
+		return 0;
+	}
+
+	const FString LangLower = LanguageCode.ToString().ToLower();
+	if (LangLower == TEXT("ja"))
+	{
+		// Count non-whitespace Japanese characters (excluding small yoon/sokuon kana).
+		int32 KanaCount = 0;
+		for (TCHAR Ch : Trimmed)
+		{
+			if (FChar::IsWhitespace(Ch))
+			{
+				continue;
+			}
+			const bool bSmallKana = (Ch == 0x3083 || Ch == 0x3085 || Ch == 0x3087 || Ch == 0x3063
+				|| Ch == 0x30E3 || Ch == 0x30E5 || Ch == 0x30E7 || Ch == 0x30C3
+				|| Ch == 0x3041 || Ch == 0x3043 || Ch == 0x3045 || Ch == 0x3047 || Ch == 0x3049
+				|| Ch == 0x30A1 || Ch == 0x30A3 || Ch == 0x30A5 || Ch == 0x30A7 || Ch == 0x30A9);
+			if (!bSmallKana)
+			{
+				++KanaCount;
+			}
+		}
+		return FMath::Max(1, KanaCount);
+	}
+
+	int32 TotalSyllables = 0;
+	TArray<FString> Words;
+	Trimmed.ParseIntoArrayWS(Words);
+
+	for (const FString& Word : Words)
+	{
+		bool bHasThai = false;
+		bool bHasLatin = false;
+		int32 ThaiConsonants = 0;
+		int32 ThaiVowels = 0;
+
+		for (TCHAR Ch : Word)
+		{
+			if (Ch >= 0x0E01 && Ch <= 0x0E2E)
+			{
+				bHasThai = true;
+				++ThaiConsonants;
+			}
+			else if ((Ch >= 0x0E30 && Ch <= 0x0E3A) || (Ch >= 0x0E40 && Ch <= 0x0E45))
+			{
+				bHasThai = true;
+				++ThaiVowels;
+			}
+			else if ((Ch >= TEXT('A') && Ch <= TEXT('Z')) || (Ch >= TEXT('a') && Ch <= TEXT('z')))
+			{
+				bHasLatin = true;
+			}
+		}
+
+		if (bHasThai)
+		{
+			TotalSyllables += FMath::Max(1, (ThaiVowels > 0) ? ThaiVowels : FMath::DivideAndRoundUp(ThaiConsonants, 2));
+		}
+
+		if (bHasLatin)
+		{
+			int32 LatinSyllables = 0;
+			bool bPrevVowel = false;
+			for (TCHAR Ch : Word.ToLower())
+			{
+				const bool bIsVowel = (Ch == TEXT('a') || Ch == TEXT('e') || Ch == TEXT('i') || Ch == TEXT('o') || Ch == TEXT('u') || Ch == TEXT('y'));
+				if (bIsVowel && !bPrevVowel)
+				{
+					++LatinSyllables;
+				}
+				bPrevVowel = bIsVowel;
+			}
+			if (Word.EndsWith(TEXT("e"), ESearchCase::IgnoreCase) && LatinSyllables > 1)
+			{
+				--LatinSyllables;
+			}
+			TotalSyllables += FMath::Max(1, LatinSyllables);
+		}
+
+		if (!bHasThai && !bHasLatin)
+		{
+			++TotalSyllables;
+		}
+	}
+
+	return FMath::Max(1, TotalSyllables);
+}
+
+void UVoiceCastingComponent::NotifyChantFeedback(EVoiceChantFeedbackReason Reason)
+{
+	if (GetOwnerRole() != ROLE_Authority)
+	{
+		return;
+	}
+
+	if (IsOwnerLocallyControlled())
+	{
+		OnVoiceFeedbackChanged.Broadcast(Reason);
+	}
+	else
+	{
+		Client_NotifyChantFeedback(Reason);
+	}
+}
+
+void UVoiceCastingComponent::Client_NotifyChantFeedback_Implementation(EVoiceChantFeedbackReason Reason)
+{
+	OnVoiceFeedbackChanged.Broadcast(Reason);
 }
 
 UVoiceSpellDefinitionDataAsset* UVoiceCastingComponent::FindSpellDefinition(FName SpellId) const
@@ -268,6 +405,12 @@ bool UVoiceCastingComponent::ValidateAndBeginLocalSession(
 
 	if (bLocalChantActive || bIsCalibrating || ReplicatedChantState.Phase == EVoiceChantPhase::Chanting)
 	{
+		return false;
+	}
+
+	if (IsHoarse())
+	{
+		OnVoiceFeedbackChanged.Broadcast(EVoiceChantFeedbackReason::Hoarse);
 		return false;
 	}
 
@@ -988,6 +1131,14 @@ void UVoiceCastingComponent::OnRep_CooldownEnd()
 	// CooldownEndServerTime replicated to owning client; HUD can query GetRemainingCooldownSeconds().
 }
 
+void UVoiceCastingComponent::OnRep_HoarseEnd()
+{
+	if (IsOwnerLocallyControlled() && IsHoarse())
+	{
+		OnVoiceFeedbackChanged.Broadcast(EVoiceChantFeedbackReason::Hoarse);
+	}
+}
+
 bool UVoiceCastingComponent::Server_SetCustomIncantation_Validate(const FVoiceCustomIncantationEntry& Entry)
 {
 	return !Entry.SpellId.IsNone() && Entry.CustomText.Len() <= MaxCustomIncantationChars && Entry.ReadingHint.Len() <= MaxCustomIncantationChars;
@@ -1065,8 +1216,9 @@ void UVoiceCastingComponent::Server_StartChant_Implementation(FName SpellId, uin
 		return;
 	}
 
-	if (GetSyncedWorldTimeSeconds(World) < CooldownEndServerTime)
+	if (IsHoarse() || GetSyncedWorldTimeSeconds(World) < CooldownEndServerTime)
 	{
+		NotifyChantFeedback(EVoiceChantFeedbackReason::Hoarse);
 		return;
 	}
 
@@ -1407,6 +1559,11 @@ void UVoiceCastingComponent::ResolveServerChant(bool bAllowSpellExecution, const
 		CastContext.LanguageCode = ReplicatedChantState.LanguageCode;
 		CastContext.SpokenIncantation = ReplicatedChantState.ActiveIncantationText;
 		CastContext.CastInputMode = ServerActiveInputMode;
+		CastContext.SyllableCount = (ServerActiveInputMode == EVoiceCastInputMode::NoMicHold)
+			? 6
+			: EstimateSyllableCount(CastContext.SpokenIncantation, CastContext.LanguageCode);
+
+		NotifyChantFeedback(EVoiceChantFeedbackReason::Casting);
 
 		if (Spell && Spell->SpellActorClass)
 		{
@@ -1431,9 +1588,18 @@ void UVoiceCastingComponent::ResolveServerChant(bool bAllowSpellExecution, const
 		{
 			EmitServerGhostNoise(Rules->CastNoiseLoudness, Rules->ChantNoiseMaxRange);
 		}
+		UScrubbyNoblemanBehaviorComponent::ReportNoblemanNoise(this, ValidOrigin, GetOwner());
 
-		const float Cooldown = Spell ? Spell->CooldownSeconds : 3.0f;
-		CooldownEndServerTime = static_cast<float>(GetSyncedWorldTimeSeconds(World)) + Cooldown;
+		const float NowSynced = static_cast<float>(GetSyncedWorldTimeSeconds(World));
+		if (HoarseDurationSeconds > 0.0f)
+		{
+			HoarseEndServerTime = NowSynced + HoarseDurationSeconds;
+			OnRep_HoarseEnd();
+		}
+
+		const float SpellCooldown = Spell ? Spell->CooldownSeconds : 3.0f;
+		const float Cooldown = FMath::Max(SpellCooldown, MinimumCastCooldownSeconds);
+		CooldownEndServerTime = NowSynced + Cooldown;
 		OnRep_CooldownEnd();
 
 		ReplicatedChantState.Phase = (Cooldown > 0.0f) ? EVoiceChantPhase::Cooldown : EVoiceChantPhase::Idle;

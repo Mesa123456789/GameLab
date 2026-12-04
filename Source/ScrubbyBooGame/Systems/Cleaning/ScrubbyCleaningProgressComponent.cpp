@@ -80,6 +80,163 @@ void UScrubbyCleaningProgressComponent::RegisterCleanable(UScrubbyCleanableCompo
 
 	RegisteredCleanables.Add(WeakCleanable);
 	Cleanable->OnCompleted.AddUniqueDynamic(this, &UScrubbyCleaningProgressComponent::HandleCleanableCompleted);
+	Cleanable->OnProgressChanged.AddUniqueDynamic(this, &UScrubbyCleaningProgressComponent::HandleCleanableProgressChanged);
+	Cleanable->OnRedirtied.AddUniqueDynamic(this, &UScrubbyCleaningProgressComponent::HandleCleanableRedirtied);
+}
+
+bool UScrubbyCleaningProgressComponent::CanAcceptRedirtyWeight(float AdditionalWeight, float EstimatedRollbackPercent) const
+{
+	if (AdditionalWeight <= 0.0f)
+	{
+		return true;
+	}
+
+	if (MaxProgressRollbackPerEvent > 0.0f && EstimatedRollbackPercent > MaxProgressRollbackPerEvent + KINDA_SMALL_NUMBER)
+	{
+		return false;
+	}
+
+	const float BudgetBase = (InitialBaseTotalWeight > 0.0f) ? InitialBaseTotalWeight : CleaningProgress.TotalWeight;
+	if (BudgetBase <= 0.0f)
+	{
+		return true;
+	}
+
+	const float MaxAllowedWeight = BudgetBase * MaxRedirtyBudgetRatio;
+	return (AccumulatedRedirtyWeight + AdditionalWeight) <= (MaxAllowedWeight + KINDA_SMALL_NUMBER);
+}
+
+bool UScrubbyCleaningProgressComponent::TryRedirtyCleanable(UScrubbyCleanableComponent* Cleanable, float NewProgress, bool bBypassCooldown)
+{
+	if (!HasOwnerAuthority() || !IsValid(Cleanable))
+	{
+		return false;
+	}
+
+	const float ClampedTarget = FMath::Clamp(NewProgress, 0.0f, 0.99f);
+	const float CurrentProgress = Cleanable->IsCompleted() ? 1.0f : Cleanable->GetCleaningProgress();
+	const float DeltaFraction = FMath::Max(0.0f, CurrentProgress - ClampedTarget);
+	if (DeltaFraction <= KINDA_SMALL_NUMBER)
+	{
+		return false;
+	}
+
+	const float Weight = FMath::Max(0.1f, Cleanable->GetTaskWeight());
+	const float AdditionalWeight = Weight * DeltaFraction;
+	const float TotalWeight = FMath::Max(0.1f, CleaningProgress.TotalWeight);
+	const float EstimatedRollbackPercent = (AdditionalWeight / TotalWeight) * 100.0f;
+
+	if (!CanAcceptRedirtyWeight(AdditionalWeight, EstimatedRollbackPercent))
+	{
+		return false;
+	}
+
+	if (!Cleanable->ServerRedirty(ClampedTarget, bBypassCooldown))
+	{
+		return false;
+	}
+
+	AccumulatedRedirtyWeight += AdditionalWeight;
+	RegisterCleanable(Cleanable);
+	RecalculateCountsFromRegistered();
+	return true;
+}
+
+bool UScrubbyCleaningProgressComponent::TryRegisterDynamicRedirtyCleanable(UScrubbyCleanableComponent* Cleanable)
+{
+	if (!HasOwnerAuthority() || !IsValid(Cleanable))
+	{
+		return false;
+	}
+
+	if (RegisteredCleanables.Contains(TWeakObjectPtr<UScrubbyCleanableComponent>(Cleanable)))
+	{
+		return true;
+	}
+
+	const float Weight = FMath::Max(0.1f, Cleanable->GetTaskWeight());
+	const float CurrentTotal = FMath::Max(0.1f, CleaningProgress.TotalWeight);
+	const float NewTotal = CurrentTotal + Weight;
+	const float OldPercent = CleaningProgress.WeightedCompletedPercent;
+	const float ProjectedPercent = (CleaningProgress.CompletedWeight / NewTotal) * 100.0f;
+	const float EstimatedRollbackPercent = FMath::Max(0.0f, OldPercent - ProjectedPercent);
+
+	if (!CanAcceptRedirtyWeight(Weight, EstimatedRollbackPercent))
+	{
+		return false;
+	}
+
+	AccumulatedRedirtyWeight += Weight;
+	RegisterCleanable(Cleanable);
+	RecalculateCountsFromRegistered();
+	return true;
+}
+
+void UScrubbyCleaningProgressComponent::ServerApplyPlayerCountScalingAndSeed(int32 PlayerCount, int32 Seed)
+{
+	if (!HasOwnerAuthority())
+	{
+		return;
+	}
+
+	float TargetRatio = 1.0f;
+	switch (FMath::Clamp(PlayerCount, 1, 4))
+	{
+	case 1:
+		TargetRatio = 0.45f;
+		break;
+	case 2:
+		TargetRatio = 0.65f;
+		break;
+	case 3:
+		TargetRatio = 0.85f;
+		break;
+	case 4:
+	default:
+		TargetRatio = 1.0f;
+		break;
+	}
+
+	TArray<UScrubbyCleanableComponent*> ActiveList;
+	for (const TWeakObjectPtr<UScrubbyCleanableComponent>& WeakCleanable : RegisteredCleanables)
+	{
+		if (UScrubbyCleanableComponent* Cleanable = WeakCleanable.Get())
+		{
+			if (!Cleanable->IsCompleted())
+			{
+				ActiveList.Add(Cleanable);
+			}
+		}
+	}
+
+	if (ActiveList.Num() <= 1 || TargetRatio >= 1.0f - KINDA_SMALL_NUMBER)
+	{
+		RecalculateCountsFromRegistered();
+		return;
+	}
+
+	// Deterministic Fisher-Yates shuffle seeded by match Seed.
+	FRandomStream Stream(Seed);
+	for (int32 i = ActiveList.Num() - 1; i > 0; --i)
+	{
+		const int32 j = Stream.RandRange(0, i);
+		ActiveList.Swap(i, j);
+	}
+
+	const int32 KeepCount = FMath::Clamp(FMath::RoundToInt(static_cast<float>(ActiveList.Num()) * TargetRatio), 1, ActiveList.Num());
+	for (int32 i = KeepCount; i < ActiveList.Num(); ++i)
+	{
+		UScrubbyCleanableComponent* Excess = ActiveList[i];
+		RegisteredCleanables.Remove(TWeakObjectPtr<UScrubbyCleanableComponent>(Excess));
+		if (AActor* OwnerActor = Excess->GetOwner())
+		{
+			OwnerActor->SetActorHiddenInGame(true);
+			OwnerActor->SetActorEnableCollision(false);
+		}
+	}
+
+	InitialBaseTotalWeight = 0.0f;
+	RecalculateCountsFromRegistered();
 }
 
 float UScrubbyCleaningProgressComponent::GetStainRemainingPercent() const
@@ -99,6 +256,11 @@ float UScrubbyCleaningProgressComponent::GetGarbageRemainingPercent() const
 
 float UScrubbyCleaningProgressComponent::GetOverallCompletedPercent() const
 {
+	if (CleaningProgress.TotalWeight > 0.0f)
+	{
+		return CleaningProgress.WeightedCompletedPercent;
+	}
+
 	const int32 TotalCount = CleaningProgress.StainTotal + CleaningProgress.CobwebTotal + CleaningProgress.GarbageTotal;
 	if (TotalCount <= 0)
 	{
@@ -170,6 +332,26 @@ void UScrubbyCleaningProgressComponent::HandleCleanableCompleted(AActor* /*Clean
 	RecalculateCountsFromRegistered();
 }
 
+void UScrubbyCleaningProgressComponent::HandleCleanableProgressChanged(float /*NewProgress*/)
+{
+	if (!HasOwnerAuthority())
+	{
+		return;
+	}
+
+	RecalculateCountsFromRegistered();
+}
+
+void UScrubbyCleaningProgressComponent::HandleCleanableRedirtied(AActor* /*CleanableActor*/, EScrubbyDirtType /*DirtType*/, float /*NewProgress*/)
+{
+	if (!HasOwnerAuthority())
+	{
+		return;
+	}
+
+	RecalculateCountsFromRegistered();
+}
+
 void UScrubbyCleaningProgressComponent::RecalculateCountsFromRegistered()
 {
 	if (!HasOwnerAuthority())
@@ -188,7 +370,23 @@ void UScrubbyCleaningProgressComponent::RecalculateCountsFromRegistered()
 			continue;
 		}
 
-		const bool bRemaining = !Cleanable->IsCompleted();
+		const bool bCompleted = Cleanable->IsCompleted();
+		const bool bRemaining = !bCompleted;
+		const float Weight = FMath::Max(0.1f, Cleanable->GetTaskWeight());
+		const float CleanFraction = bCompleted ? 1.0f : FMath::Clamp(Cleanable->GetCleaningProgress(), 0.0f, 1.0f);
+
+		NewProgress.TotalWeight += Weight;
+		NewProgress.CompletedWeight += Weight * CleanFraction;
+
+		if (Cleanable->IsMandatory())
+		{
+			++NewProgress.MandatoryTotal;
+			if (bRemaining)
+			{
+				++NewProgress.MandatoryRemaining;
+			}
+		}
+
 		switch (Cleanable->GetDirtType())
 		{
 		case EScrubbyDirtType::Stain:
@@ -220,9 +418,33 @@ void UScrubbyCleaningProgressComponent::RecalculateCountsFromRegistered()
 		}
 	}
 
+	if (InitialBaseTotalWeight <= 0.0f && NewProgress.TotalWeight > 0.0f)
+	{
+		InitialBaseTotalWeight = NewProgress.TotalWeight;
+	}
+
 	const int32 TotalAll = NewProgress.StainTotal + NewProgress.CobwebTotal + NewProgress.GarbageTotal;
 	const int32 RemainingAll = NewProgress.StainRemaining + NewProgress.CobwebRemaining + NewProgress.GarbageRemaining;
-	NewProgress.bAllCompleted = (TotalAll > 0 && RemainingAll == 0);
+
+	NewProgress.bAllCompleted = (NewProgress.MandatoryTotal > 0)
+		? (NewProgress.MandatoryRemaining == 0)
+		: (TotalAll > 0 && RemainingAll == 0);
+
+	const float RawPercent = (NewProgress.TotalWeight > 0.0f)
+		? (NewProgress.CompletedWeight / NewProgress.TotalWeight) * 100.0f
+		: 100.0f;
+
+	NewProgress.WeightedCompletedPercent = NewProgress.bAllCompleted
+		? 100.0f
+		: FMath::Clamp(FMath::Min(RawPercent, 99.9f), 0.0f, 99.9f);
+
+	if (InitialBaseTotalWeight > 0.0f && MaxRedirtyBudgetRatio > 0.0f)
+	{
+		NewProgress.RedirtyBudgetUsedRatio = FMath::Clamp(
+			AccumulatedRedirtyWeight / (InitialBaseTotalWeight * MaxRedirtyBudgetRatio),
+			0.0f,
+			1.0f);
+	}
 
 	CleaningProgress = NewProgress;
 	OnRep_CleaningProgress();

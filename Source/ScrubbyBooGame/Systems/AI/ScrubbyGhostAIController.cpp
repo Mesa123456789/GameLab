@@ -463,7 +463,7 @@ void AScrubbyGhostAIController::HandleTargetPerceptionUpdated(AActor* Actor, FAI
 				bLastKnownLocationIsUrgent = false;
 				SetLastKnownLocation(Actor->GetActorLocation());
 
-				if (!bUseStateTree)
+				if (!bUseStateTree && !Ghost->HasCustomBehaviorController())
 				{
 					const EScrubbyGhostState CurState = Ghost->GetCurrentGhostState();
 					if (CurState == EScrubbyGhostState::Idle || CurState == EScrubbyGhostState::Roaming)
@@ -565,6 +565,11 @@ void AScrubbyGhostAIController::TickDefaultStateMachine()
 	AScrubbyGhostCharacter* Ghost = GetGhostCharacter();
 	const UWorld* World = GetWorld();
 	if (!HasAuthority() || !Ghost || !World)
+	{
+		return;
+	}
+
+	if (Ghost->HasCustomBehaviorController())
 	{
 		return;
 	}

@@ -24,6 +24,7 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnVoiceCustomIncantationsUpdatedDelegate);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FOnVoiceCosmeticWordFeedbackDelegate, int32, TokenIndex, bool, bMatched, float, ChargeAlpha);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_FourParams(FOnVoiceCosmeticChantResolutionDelegate, bool, bSucceeded, float, FinalSpellPower, FVector, Origin, FVector, Direction);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_FourParams(FOnVoiceCalibrationCompletedDelegate, FName, SpellId, bool, bSuccess, const FString&, OriginalText, const FString&, CapturedReadingAlias);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnVoiceChantFeedbackChangedDelegate, EVoiceChantFeedbackReason, FeedbackReason);
 
 /**
  * Modular, server-authoritative multiplayer voice-spellcasting component.
@@ -89,6 +90,10 @@ public:
 	/** Fires on owning client when 1-take Spellbook calibration captures a phonetic alias for an invented/bilingual spell. */
 	UPROPERTY(BlueprintAssignable, Category = "ScrubbyBoo|VoiceCasting")
 	FOnVoiceCalibrationCompletedDelegate OnCalibrationCompleted;
+
+	/** Fires on owning client when voice casting emits a UX cue (Detected, Casting, Hoarse, TooLateToInterrupt). */
+	UPROPERTY(BlueprintAssignable, Category = "ScrubbyBoo|VoiceCasting")
+	FOnVoiceChantFeedbackChangedDelegate OnVoiceFeedbackChanged;
 
 	/** Begins chanting SpellId on the locally controlled client (uses active language or DefaultLanguageCode). */
 	UFUNCTION(BlueprintCallable, Category = "ScrubbyBoo|VoiceCasting")
@@ -191,6 +196,26 @@ public:
 	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|VoiceCasting")
 	float GetRemainingCooldownSeconds() const;
 
+	/** Returns true while the player's voice is hoarse right after casting (GDD: 2-3s). */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|VoiceCasting")
+	bool IsHoarse() const;
+
+	/** Returns remaining hoarse seconds on owning client or server. */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|VoiceCasting")
+	float GetRemainingHoarseSeconds() const;
+
+	/** Returns true while actively chanting or casting (used to lock scrubbing). */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|VoiceCasting")
+	bool IsActivelyChanting() const;
+
+	/** Estimates syllable count for EN/TH/JA text to scale Push Spell range (2-4=2m, 5-8=3m, 9+=5m). */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|VoiceCasting")
+	static int32 EstimateSyllableCount(const FString& Text, FName LanguageCode = NAME_None);
+
+	/** Server-only helper allowing spawned spells to send UX feedback (e.g. TooLateToInterrupt) to the caster. */
+	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "ScrubbyBoo|VoiceCasting")
+	void NotifyChantFeedback(EVoiceChantFeedbackReason Reason);
+
 	/** Returns true if this component's owning Pawn is locally controlled. */
 	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|VoiceCasting")
 	bool IsOwnerLocallyControlled() const;
@@ -220,6 +245,14 @@ protected:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting", meta = (ClampMin = "50.0", ClampMax = "500.0"))
 	float MaxCastOriginDeviationCm = 250.0f;
 
+	/** Duration (seconds) of Hoarse Voice after a successful cast where re-chanting is blocked (GDD: 2-3s). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting", meta = (ClampMin = "0.0", ClampMax = "15.0"))
+	float HoarseDurationSeconds = 2.5f;
+
+	/** Minimum cooldown floor (seconds) enforced after casting Push Spell (GDD: 8s). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting", meta = (ClampMin = "0.0", ClampMax = "30.0"))
+	float MinimumCastCooldownSeconds = 8.0f;
+
 	/** Replicated live chant progress synchronized to all clients. */
 	UPROPERTY(ReplicatedUsing = OnRep_ChantState, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting")
 	FVoiceChantReplicatedState ReplicatedChantState;
@@ -232,6 +265,10 @@ protected:
 	UPROPERTY(ReplicatedUsing = OnRep_CooldownEnd, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting")
 	float CooldownEndServerTime = 0.0f;
 
+	/** Server world timestamp when Hoarse Voice expires (replicated to owning client). */
+	UPROPERTY(ReplicatedUsing = OnRep_HoarseEnd, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting")
+	float HoarseEndServerTime = 0.0f;
+
 	UFUNCTION()
 	void OnRep_ChantState();
 
@@ -240,6 +277,12 @@ protected:
 
 	UFUNCTION()
 	void OnRep_CooldownEnd();
+
+	UFUNCTION()
+	void OnRep_HoarseEnd();
+
+	UFUNCTION(Client, Unreliable)
+	void Client_NotifyChantFeedback(EVoiceChantFeedbackReason Reason);
 
 	UFUNCTION(Server, Reliable, WithValidation)
 	void Server_SetCustomIncantation(const FVoiceCustomIncantationEntry& Entry);
