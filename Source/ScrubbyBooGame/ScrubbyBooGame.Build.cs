@@ -27,7 +27,8 @@ public class ScrubbyBooGame : ModuleRules
 		});
 
 		PrivateDependencyModuleNames.AddRange(new string[] {
-			"AudioCaptureCore"
+			"AudioCaptureCore",
+			"SignalProcessing"
 		});
 
 		if (Target.Platform == UnrealTargetPlatform.Win64)
