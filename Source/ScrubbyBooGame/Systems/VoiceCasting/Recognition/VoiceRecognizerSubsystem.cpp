@@ -84,6 +84,11 @@ void UVoiceRecognizerSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	VAD.Configure(ActiveVADConfig);
 	LoadSavedInputDevicePreference();
 
+	if (!IsRunningDedicatedServer())
+	{
+		AudioCapture.EnsureStreamOpenAsync(SelectedInputDeviceIndex);
+	}
+
 	TUniquePtr<FWhisperLocalBackend> WhisperBackend = MakeUnique<FWhisperLocalBackend>();
 	WhisperBackend->SetTranscriptCallback(IVoiceRecognizerBackend::FOnTranscriptResult::CreateUObject(this, &UVoiceRecognizerSubsystem::HandleBackendTranscript));
 	WhisperBackend->SetStatusCallback(IVoiceRecognizerBackend::FOnBackendStatusChanged::CreateUObject(this, &UVoiceRecognizerSubsystem::HandleBackendStatus));
@@ -106,6 +111,7 @@ void UVoiceRecognizerSubsystem::Deinitialize()
 {
 	StopListening(false);
 	UnregisterConsoleCommands();
+	AudioCapture.Shutdown();
 
 	if (LocalBackend.IsValid())
 	{
@@ -416,9 +422,13 @@ bool UVoiceRecognizerSubsystem::SetInputDeviceById(const FString& DeviceId, cons
 
 FString UVoiceRecognizerSubsystem::GetActiveInputDeviceName() const
 {
-	if (AudioCapture.IsCapturing() && !AudioCapture.GetActiveDeviceName().IsEmpty())
+	if (AudioCapture.IsCapturing())
 	{
-		return AudioCapture.GetActiveDeviceName();
+		const FString ActiveName = AudioCapture.GetActiveDeviceName();
+		if (!ActiveName.IsEmpty())
+		{
+			return ActiveName;
+		}
 	}
 
 	if (SelectedInputDeviceIndex != INDEX_NONE && !SavedInputDeviceName.IsEmpty())
@@ -534,27 +544,23 @@ bool UVoiceRecognizerSubsystem::ApplyInputDeviceSelection(
 		SaveInputDevicePreference(DeviceId, DeviceName);
 	}
 
-	bool bRestartSuccess = true;
+	if (!IsRunningDedicatedServer())
+	{
+		AudioCapture.SwitchDeviceAsync(SelectedInputDeviceIndex);
+	}
+
 	if (bIsListening)
 	{
-		AudioCapture.StopCapture();
+		AudioCapture.SetAcceptAudio(!bCaptureOnlyWhenViewportFocused || IsGameViewportFocused());
 		AudioCapture.ClearBufferedSamples();
 		VAD.ResetUtterance();
 		InferenceStepAccumulator = 0.0f;
-		AudioCapture.SetAcceptAudio(!bCaptureOnlyWhenViewportFocused || IsGameViewportFocused());
-
-		bRestartSuccess = AudioCapture.StartCapture(SelectedInputDeviceIndex);
-		if (!bRestartSuccess)
-		{
-			bIsListening = false;
-			UE_LOG(LogScrubbyVoiceCasting, Error, TEXT("Hot-switch failed to open mic [%d] '%s'."), SelectedInputDeviceIndex, *GetActiveInputDeviceName());
-		}
 	}
 
 	const FString ActiveName = GetActiveInputDeviceName();
 	UE_LOG(LogScrubbyVoiceCasting, Log, TEXT("Active mic set to [%d] '%s'."), SelectedInputDeviceIndex, *ActiveName);
 	OnInputDeviceChanged.Broadcast(SelectedInputDeviceIndex, ActiveName);
-	return bRestartSuccess;
+	return true;
 }
 
 void UVoiceRecognizerSubsystem::ConfigureVAD(const FVoiceVADConfig& NewConfig)
@@ -588,10 +594,9 @@ bool UVoiceRecognizerSubsystem::StartListening(const FString& LanguageCode, cons
 	AudioCapture.ClearBufferedSamples();
 	AudioCapture.SetAcceptAudio(!bCaptureOnlyWhenViewportFocused || IsGameViewportFocused());
 
-	if (!AudioCapture.StartCapture(SelectedInputDeviceIndex))
+	if (!IsRunningDedicatedServer())
 	{
-		UE_LOG(LogScrubbyVoiceCasting, Error, TEXT("StartListening failed: unable to start microphone capture."));
-		return false;
+		AudioCapture.EnsureStreamOpenAsync(SelectedInputDeviceIndex);
 	}
 
 	if (IVoiceRecognizerBackend* Active = GetActiveBackend())
@@ -642,21 +647,43 @@ void UVoiceRecognizerSubsystem::CompleteStopListening(bool bFlushFinal)
 		return;
 	}
 
-	// Drain final buffered samples into VAD before closing the stream.
+	// Drain final buffered samples into VAD, then gate off the warm capture stream without closing WASAPI.
 	DrainScratchBuffer.Reset();
 	if (AudioCapture.DrainSamples16k(DrainScratchBuffer) > 0)
 	{
 		VAD.ProcessSamples(DrainScratchBuffer);
 	}
 
-	AudioCapture.StopCapture();
+	AudioCapture.SetAcceptAudio(false);
+	AudioCapture.ClearBufferedSamples();
 	bIsListening = false;
 
-	if (bFlushFinal && VAD.HasActiveUtterance(0.15f))
+	if (bFlushFinal)
 	{
-		DispatchWindow(true);
+		if (VAD.HasActiveUtterance(0.15f) && IsBackendReady())
+		{
+			DispatchWindow(true);
+		}
+		else
+		{
+			if (IVoiceRecognizerBackend* Active = GetActiveBackend())
+			{
+				Active->CancelSession(ActiveSession.SessionId);
+			}
+
+			// Immediately notify listeners that the flush finished with no speech instead of waiting for timeout.
+			FVoiceTranscriptPacket EmptyFinalPacket;
+			EmptyFinalPacket.SessionId = ActiveSession.SessionId;
+			EmptyFinalPacket.SequenceNumber = NextSequenceNumber++;
+			EmptyFinalPacket.LanguageCode = ActiveSession.LanguageCode;
+			EmptyFinalPacket.NoSpeechProb = 1.0f;
+			EmptyFinalPacket.bIsFinal = true;
+			EmptyFinalPacket.bRejectedAsSilence = true;
+			EmptyFinalPacket.InferenceMs = 0.0f;
+			HandleBackendTranscript(EmptyFinalPacket);
+		}
 	}
-	else if (!bFlushFinal)
+	else
 	{
 		if (IVoiceRecognizerBackend* Active = GetActiveBackend())
 		{
