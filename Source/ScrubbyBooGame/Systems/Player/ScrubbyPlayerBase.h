@@ -49,6 +49,10 @@ public:
 	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "ScrubbyBoo|Player")
 	bool ServerEnterRagdoll(FVector LaunchImpulse, float Duration = -1.0f);
 
+	/** Server-only entry point for wet-floor slips: kicks feet forward first so torso and head tumble backward. */
+	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "ScrubbyBoo|Player")
+	bool ServerEnterSlipRagdoll(FVector SlipDirection, float SlideSpeed = 520.0f, float Duration = -1.0f);
+
 	/** Server-only recovery from full-body ragdoll back to standing movement. */
 	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "ScrubbyBoo|Player")
 	void ServerExitRagdoll();
@@ -212,6 +216,10 @@ protected:
 	/** Replicated impulse applied to the ragdoll body upon entering ragdoll. */
 	UPROPERTY(Replicated)
 	FVector_NetQuantize10 ReplicatedRagdollImpulse = FVector::ZeroVector;
+
+	/** When true, ApplyRagdollState applies a feet-first slip velocity gradient instead of a forward/head tumble. */
+	UPROPERTY(Replicated)
+	bool bReplicatedRagdollSlipFeetFirst = false;
 
 	UFUNCTION()
 	void OnRep_IsRagdolled();

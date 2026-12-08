@@ -22,6 +22,20 @@ UScrubbyPlayerPhysicsComponent::UScrubbyPlayerPhysicsComponent()
 		FName(TEXT("head"))
 	};
 
+	LeftArmDynamicBones = {
+		FName(TEXT("clavicle_l")),
+		FName(TEXT("upperarm_l")),
+		FName(TEXT("lowerarm_l")),
+		FName(TEXT("hand_l"))
+	};
+
+	RightArmDynamicBones = {
+		FName(TEXT("clavicle_r")),
+		FName(TEXT("upperarm_r")),
+		FName(TEXT("lowerarm_r")),
+		FName(TEXT("hand_r"))
+	};
+
 	DampableUpperBodyBones = {
 		FName(TEXT("spine_01")),
 		FName(TEXT("spine_03")),
@@ -301,7 +315,8 @@ void UScrubbyPlayerPhysicsComponent::UpdateDynamicUpperBodyPhysics(ACharacter* O
 	}
 
 	float EffectiveWeight = FMath::Lerp(IdleUpperBodyPhysicsWeight, MovingUpperBodyPhysicsWeight, CurrentFlopAlpha);
-	if (SpikeDampRemaining > 0.0f && BonkFlopRemaining <= 0.0f)
+	const bool bIsSpikeDamping = (SpikeDampRemaining > 0.0f && BonkFlopRemaining <= 0.0f);
+	if (bIsSpikeDamping)
 	{
 		EffectiveWeight *= 0.5f;
 		ApplySpikeDamping(Mesh);
@@ -339,25 +354,71 @@ void UScrubbyPlayerPhysicsComponent::UpdateDynamicUpperBodyPhysics(ACharacter* O
 	HeadData.MaxLinearForce = 0.0f;
 	HeadData.MaxAngularForce = 0.0f;
 
-	// Only adjust spine_01..spine_05 and head so arm/hand physics remain solely controlled by ABP_PlayerGrabIK::SetGrabArmPhysics.
-	for (const FName& BoneName : UpperBodyDynamicBones)
+	auto ApplyBonePhysics = [&](const FName& BoneName, const FPhysicalAnimationData& Data, float BlendWeight)
 	{
 		if (BoneName.IsNone())
 		{
-			continue;
+			return;
 		}
 
 		if (PhysAnim)
 		{
-			const FPhysicalAnimationData& DataToApply = (BoneName == HeadBoneName) ? HeadData : SpineData;
-			PhysAnim->ApplyPhysicalAnimationSettings(BoneName, DataToApply);
+			PhysAnim->ApplyPhysicalAnimationSettings(BoneName, Data);
 		}
 
 		if (Mesh->IsSimulatingPhysics(BoneName))
 		{
 			if (FBodyInstance* Body = Mesh->GetBodyInstance(BoneName))
 			{
-				Body->PhysicsBlendWeight = CurrentUpperBodyPhysicsWeight;
+				Body->PhysicsBlendWeight = BlendWeight;
+			}
+		}
+	};
+
+	for (const FName& BoneName : UpperBodyDynamicBones)
+	{
+		const FPhysicalAnimationData& DataToApply = (BoneName == HeadBoneName) ? HeadData : SpineData;
+		ApplyBonePhysics(BoneName, DataToApply, CurrentUpperBodyPhysicsWeight);
+	}
+
+	if (bManageFreeArmPhysics)
+	{
+		UScrubbyGrabSyncComponent* GrabSync = CachedGrabSyncComp.Get();
+		if (!GrabSync)
+		{
+			GrabSync = OwnerChar->FindComponentByClass<UScrubbyGrabSyncComponent>();
+			CachedGrabSyncComp = GrabSync;
+		}
+
+		float ArmWeight = FMath::Lerp(IdleArmPhysicsWeight, MovingArmPhysicsWeight, CurrentFlopAlpha);
+		if (bIsSpikeDamping)
+		{
+			ArmWeight *= 0.5f;
+		}
+		ArmWeight = FMath::Clamp(ArmWeight, 0.0f, 1.0f);
+
+		FPhysicalAnimationData ArmData;
+		ArmData.bIsLocalSimulation = true;
+		ArmData.OrientationStrength = FMath::Lerp(IdleArmOrientationStrength, MovingArmOrientationStrength, CurrentFlopAlpha);
+		ArmData.AngularVelocityStrength = FMath::Lerp(IdleArmAngularVelocityStrength, MovingArmAngularVelocityStrength, CurrentFlopAlpha);
+		ArmData.PositionStrength = 0.0f;
+		ArmData.VelocityStrength = 0.0f;
+		ArmData.MaxLinearForce = 0.0f;
+		ArmData.MaxAngularForce = 0.0f;
+
+		if (!GrabSync || !GrabSync->IsHandActive(EScrubbyHandSide::Left))
+		{
+			for (const FName& BoneName : LeftArmDynamicBones)
+			{
+				ApplyBonePhysics(BoneName, ArmData, ArmWeight);
+			}
+		}
+
+		if (!GrabSync || !GrabSync->IsHandActive(EScrubbyHandSide::Right))
+		{
+			for (const FName& BoneName : RightArmDynamicBones)
+			{
+				ApplyBonePhysics(BoneName, ArmData, ArmWeight);
 			}
 		}
 	}

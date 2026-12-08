@@ -87,9 +87,21 @@ protected:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|PlayerPhysics", meta = (ClampMin = "0.5", ClampMax = "50.0"))
 	float HeadMassKg = 6.0f;
 
-	/** Upper-body spine/head bones dynamically tuned between idle-upright and moving-floppy states (never touches arm bones controlled by Grab IK). */
+	/** Upper-body spine/head bones dynamically tuned between idle-upright and moving-floppy states. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|PlayerPhysics")
 	TArray<FName> UpperBodyDynamicBones;
+
+	/** When true, dynamically blends free (non-grabbing) arms back to Idle pose when standing still. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|PlayerPhysics")
+	bool bManageFreeArmPhysics = true;
+
+	/** Left arm bones driven smoothly between moving flop and default Idle pose when left hand is not grabbing. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|PlayerPhysics")
+	TArray<FName> LeftArmDynamicBones;
+
+	/** Right arm bones driven smoothly between moving flop and default Idle pose when right hand is not grabbing. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|PlayerPhysics")
+	TArray<FName> RightArmDynamicBones;
 
 	/** Upper-body & arm bones whose physics linear/angular velocities are briefly damped across crouch transitions or proxy network snaps. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|PlayerPhysics")
@@ -166,6 +178,30 @@ protected:
 	/** Head angular velocity damping strength while moving/floppy. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|PlayerPhysics", meta = (ClampMin = "1.0"))
 	float MovingHeadAngularVelocityStrength = 28.0f;
+
+	/** Physics blend weight for free arms when standing still (0.0 returns arms cleanly to Idle animation pose). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|PlayerPhysics", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float IdleArmPhysicsWeight = 0.0f;
+
+	/** Physics blend weight for free arms while moving, falling, or spinning fast. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|PlayerPhysics", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float MovingArmPhysicsWeight = 0.85f;
+
+	/** Free-arm orientation motor strength while standing still. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|PlayerPhysics", meta = (ClampMin = "10.0"))
+	float IdleArmOrientationStrength = 900.0f;
+
+	/** Free-arm orientation motor strength while moving/floppy. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|PlayerPhysics", meta = (ClampMin = "10.0"))
+	float MovingArmOrientationStrength = 180.0f;
+
+	/** Free-arm angular velocity damping strength while standing still. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|PlayerPhysics", meta = (ClampMin = "1.0"))
+	float IdleArmAngularVelocityStrength = 120.0f;
+
+	/** Free-arm angular velocity damping strength while moving/floppy. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|PlayerPhysics", meta = (ClampMin = "1.0"))
+	float MovingArmAngularVelocityStrength = 25.0f;
 
 	/** Duration (seconds) to damp sudden crouch/uncrouch pelvis impulses so the head/arms do not spike. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|PlayerPhysics", meta = (ClampMin = "0.0", ClampMax = "1.0"))

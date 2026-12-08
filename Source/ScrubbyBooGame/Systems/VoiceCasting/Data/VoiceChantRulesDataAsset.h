@@ -22,7 +22,7 @@ public:
 	FVoiceChantMatchConfig MatchConfig;
 
 	/** Maximum duration in seconds before the server auto-resolves or fizzles an active chant. */
-	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting", meta = (ClampMin = "1.5", ClampMax = "20.0"))
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting", meta = (ClampMin = "1.5", ClampMax = "60.0"))
 	float MaxChantDuration = 8.0f;
 
 	/** Extra seconds added to MaxChantDuration per token in longer incantations. */
@@ -51,7 +51,7 @@ public:
 
 	/** Maximum sliding audio window (seconds) dispatched per live partial inference pass. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting", meta = (ClampMin = "1.5", ClampMax = "12.0"))
-	float SlidingWindowSeconds = 6.0f;
+	float SlidingWindowSeconds = 3.5f;
 
 	/** Interval (seconds) between live partial inference dispatches while speaking. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting", meta = (ClampMin = "0.1", ClampMax = "1.5"))
@@ -84,4 +84,28 @@ public:
 	/** Channel duration (seconds) required when using the No-Mic Hold-to-Cast fallback. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting", meta = (ClampMin = "0.5", ClampMax = "10.0"))
 	float NoMicHoldChannelSeconds = 2.0f;
+
+	/** When true, releasing the chant key early fires the spell at whatever syllable tier was matched instead of fizzling. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting")
+	bool bAllowEarlyReleaseCast = true;
+
+	/** Minimum matched syllables required for an early-release cast to succeed (default 2 = Short Push tier). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting", meta = (ClampMin = "1", ClampMax = "20"))
+	int32 MinEarlyReleaseSyllables = 2;
+
+	/** Maximum non-filler mistakes allowed within a single line before that line forfeits its multiplier bonus (soft punish). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting", meta = (ClampMin = "0", ClampMax = "10"))
+	int32 MaxMistakesPerLine = 2;
+
+	/** Minimum matched syllables required on a line for it to count as a clean line bonus. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting", meta = (ClampMin = "1", ClampMax = "12"))
+	int32 MinSyllablesPerLine = 3;
+
+	/** Minimum matched words (tokens) required on a line for it to count as a clean line bonus (scoring-only anti-cheese). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting", meta = (ClampMin = "1", ClampMax = "10"))
+	int32 MinWordsPerLine = 2;
+
+	/** Multiplier step added per clean completed line (Base 1.0x + CleanLines * Step; 8 clean lines = 3.8x). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting", meta = (ClampMin = "0.0", ClampMax = "2.0"))
+	float LinePowerMultiplierStep = 0.35f;
 };

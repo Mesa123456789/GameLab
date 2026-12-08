@@ -19,6 +19,10 @@ AScrubbyPushSpellBase::AScrubbyPushSpellBase()
 
 float AScrubbyPushSpellBase::ComputePushRangeFromSyllables(int32 SyllableCount) const
 {
+	if (SyllableCount >= GrandPushMinSyllables)
+	{
+		return GrandPushRangeCm;
+	}
 	if (SyllableCount >= 9)
 	{
 		return LongPushRangeCm;
@@ -28,6 +32,40 @@ float AScrubbyPushSpellBase::ComputePushRangeFromSyllables(int32 SyllableCount) 
 		return MediumPushRangeCm;
 	}
 	return ShortPushRangeCm;
+}
+
+int32 AScrubbyPushSpellBase::GetPushTierFromSyllables(int32 SyllableCount) const
+{
+	if (SyllableCount >= GrandPushMinSyllables)
+	{
+		return 4;
+	}
+	if (SyllableCount >= 9)
+	{
+		return 3;
+	}
+	if (SyllableCount >= 5)
+	{
+		return 2;
+	}
+	return 1;
+}
+
+int32 AScrubbyPushSpellBase::GetPushTierFromCleanLines(int32 CleanLinesCompleted) const
+{
+	if (CleanLinesCompleted >= GrandPushMinCleanLines)
+	{
+		return 4;
+	}
+	if (CleanLinesCompleted >= 5)
+	{
+		return 3;
+	}
+	if (CleanLinesCompleted >= 3)
+	{
+		return 2;
+	}
+	return 1;
 }
 
 void AScrubbyPushSpellBase::ExecuteVoiceSpell_Implementation(const FVoiceSpellCastContext& InContext)
@@ -43,7 +81,24 @@ void AScrubbyPushSpellBase::ExecuteVoiceSpell_Implementation(const FVoiceSpellCa
 	const int32 EffectiveSyllables = (InContext.SyllableCount > 0)
 		? InContext.SyllableCount
 		: UVoiceCastingComponent::EstimateSyllableCount(InContext.SpokenIncantation, InContext.LanguageCode);
-	const float EffectiveRangeCm = ComputePushRangeFromSyllables(EffectiveSyllables);
+
+	float EffectiveRangeCm = MediumPushRangeCm;
+	bool bIsGrandAria = false;
+	if (InContext.CastInputMode == EVoiceCastInputMode::NoMicHold)
+	{
+		EffectiveRangeCm = MediumPushRangeCm;
+		bIsGrandAria = false;
+	}
+	else if (InContext.LinePowerMultiplier > 0.0f)
+	{
+		EffectiveRangeCm = FMath::Clamp(ShortPushRangeCm * InContext.LinePowerMultiplier, ShortPushRangeCm, GrandPushRangeCm);
+		bIsGrandAria = (InContext.CleanLinesCompleted >= GrandPushMinCleanLines);
+	}
+	else
+	{
+		EffectiveRangeCm = ComputePushRangeFromSyllables(EffectiveSyllables);
+		bIsGrandAria = (EffectiveSyllables >= GrandPushMinSyllables);
+	}
 
 	const FVector Epicenter = IsValid(InContext.Caster) ? InContext.Caster->GetActorLocation() : FVector(InContext.CastOrigin);
 
@@ -93,6 +148,10 @@ void AScrubbyPushSpellBase::ExecuteVoiceSpell_Implementation(const FVoiceSpellCa
 			const bool bWasPastTelegraph = (Ghost->GetCurrentGhostState() == EScrubbyGhostState::Attack
 				&& Ghost->GetCurrentAttackPhase() == EScrubbyGhostAttackPhase::Hit);
 			const bool bInterrupted = Ghost->TryPushStaggerGhost(PushDir, EffectiveRangeCm, true);
+			if (bIsGrandAria)
+			{
+				Ghost->StunGhost(GrandPushGhostStunDuration);
+			}
 			if (!bInterrupted && bWasPastTelegraph)
 			{
 				bTooLateToInterruptAnyGhost = true;
@@ -136,7 +195,8 @@ void AScrubbyPushSpellBase::ExecuteVoiceSpell_Implementation(const FVoiceSpellCa
 		{
 			if (PrimComp->IsSimulatingPhysics())
 			{
-				PrimComp->AddImpulse((PushDir * PropPushImpulse) + FVector(0.0f, 0.0f, 120.0f), NAME_None, true);
+				const float EffectivePropImpulse = PropPushImpulse * (bIsGrandAria ? GrandPropImpulseMultiplier : 1.0f);
+				PrimComp->AddImpulse((PushDir * EffectivePropImpulse) + FVector(0.0f, 0.0f, 120.0f), NAME_None, true);
 			}
 		}
 	}

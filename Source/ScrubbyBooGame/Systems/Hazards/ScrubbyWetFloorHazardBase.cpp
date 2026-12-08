@@ -75,8 +75,8 @@ void AScrubbyWetFloorHazardBase::HandleSlipBeginOverlap(
 	}
 
 	const FVector SlipDir = Velocity2D.GetSafeNormal();
-	const FVector LaunchImpulse = (SlipDir * SlipForwardImpulse) + FVector(0.0f, 0.0f, 220.0f);
-	if (Player->ServerEnterRagdoll(LaunchImpulse, SlipRagdollDuration))
+	const float EffectiveSlideSpeed = FMath::Max(SlipForwardImpulse, Velocity2D.Size() * 1.15f);
+	if (Player->ServerEnterSlipRagdoll(SlipDir, EffectiveSlideSpeed, SlipRagdollDuration))
 	{
 		Multicast_OnPlayerSlipped(Player);
 	}

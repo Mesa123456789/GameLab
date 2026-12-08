@@ -40,6 +40,7 @@ void AScrubbyPlayerBase::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& O
 
 	DOREPLIFETIME(AScrubbyPlayerBase, bIsRagdolled);
 	DOREPLIFETIME(AScrubbyPlayerBase, ReplicatedRagdollImpulse);
+	DOREPLIFETIME(AScrubbyPlayerBase, bReplicatedRagdollSlipFeetFirst);
 }
 
 void AScrubbyPlayerBase::BeginPlay()
@@ -392,6 +393,38 @@ bool AScrubbyPlayerBase::ServerEnterRagdoll(FVector LaunchImpulse, float Duratio
 	}
 
 	ReplicatedRagdollImpulse = FVector_NetQuantize10(LaunchImpulse);
+	bReplicatedRagdollSlipFeetFirst = false;
+	ActiveRagdollDuration = (Duration > 0.0f) ? Duration : DefaultRagdollDuration;
+	RagdollStartTime = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+	bIsRagdolled = true;
+	OnRep_IsRagdolled();
+
+	if (AScrubbyMissionPlayerState* MissionPS = GetPlayerState<AScrubbyMissionPlayerState>())
+	{
+		MissionPS->ServerRecordFall();
+	}
+
+	return true;
+}
+
+bool AScrubbyPlayerBase::ServerEnterSlipRagdoll(FVector SlipDirection, float SlideSpeed, float Duration)
+{
+	if (!HasAuthority() || bIsRagdolled || bIsRecoveringFromRagdoll || IsRagdollImmune())
+	{
+		return false;
+	}
+
+	FVector HorizontalDir(SlipDirection.X, SlipDirection.Y, 0.0f);
+	if (!HorizontalDir.Normalize())
+	{
+		HorizontalDir = GetActorForwardVector();
+		HorizontalDir.Z = 0.0f;
+		HorizontalDir.Normalize();
+	}
+
+	const float ClampedSlideSpeed = FMath::Clamp(SlideSpeed, 150.0f, RagdollMaxImpulseSpeed);
+	ReplicatedRagdollImpulse = FVector_NetQuantize10(HorizontalDir * ClampedSlideSpeed);
+	bReplicatedRagdollSlipFeetFirst = true;
 	ActiveRagdollDuration = (Duration > 0.0f) ? Duration : DefaultRagdollDuration;
 	RagdollStartTime = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
 	bIsRagdolled = true;
@@ -604,19 +637,68 @@ void AScrubbyPlayerBase::ApplyRagdollState(bool bEnableRagdoll)
 			const FVector Impulse(ReplicatedRagdollImpulse);
 			if (!Impulse.ContainsNaN() && !Impulse.IsNearlyZero())
 			{
-				if (!RagdollPelvisBoneName.IsNone() && MeshComp->IsSimulatingPhysics(RagdollPelvisBoneName))
+				if (bReplicatedRagdollSlipFeetFirst)
 				{
-					MeshComp->SetPhysicsLinearVelocity(Impulse, false, RagdollPelvisBoneName);
-					const FVector TumbleAxis = FVector::CrossProduct(FVector::UpVector, Impulse.GetSafeNormal()).GetSafeNormal();
-					if (!TumbleAxis.IsNearlyZero())
+					const FVector SlipDir = FVector(Impulse.X, Impulse.Y, 0.0f).GetSafeNormal();
+					const float SlideSpeed = FVector(Impulse.X, Impulse.Y, 0.0f).Size();
+					if (!SlipDir.IsNearlyZero())
 					{
-						MeshComp->SetPhysicsAngularVelocityInDegrees(TumbleAxis * 220.0f, false, RagdollPelvisBoneName);
+						MeshComp->SetAllPhysicsLinearVelocity(SlipDir * SlideSpeed, false);
+
+						const float PelvisZ = (!RagdollPelvisBoneName.IsNone() && MeshComp->DoesSocketExist(RagdollPelvisBoneName))
+							? MeshComp->GetSocketLocation(RagdollPelvisBoneName).Z
+							: (MeshComp->GetComponentLocation().Z + 90.0f);
+
+						const int32 NumBones = MeshComp->GetNumBones();
+						for (int32 BoneIdx = 0; BoneIdx < NumBones; ++BoneIdx)
+						{
+							const FName BoneName = MeshComp->GetBoneName(BoneIdx);
+							if (!BoneName.IsNone() && MeshComp->IsSimulatingPhysics(BoneName))
+							{
+								const float BodyZ = MeshComp->GetBoneLocation(BoneName).Z;
+								const float HeightNorm = FMath::Clamp((BodyZ - PelvisZ) / 85.0f, -1.0f, 1.0f);
+								FVector BodyVel = FVector::ZeroVector;
+								if (HeightNorm < 0.0f)
+								{
+									// Feet/legs shoot forward and slightly upward on slip.
+									const float LowerFactor = -HeightNorm;
+									BodyVel = (SlipDir * (SlideSpeed * (1.0f + LowerFactor * 0.85f))) + FVector(0.0f, 0.0f, 175.0f * LowerFactor);
+								}
+								else
+								{
+									// Torso and head lag slightly behind so the body falls backward while sliding forward.
+									BodyVel = (SlipDir * (SlideSpeed * FMath::Lerp(0.95f, 0.25f, HeightNorm))) + FVector(0.0f, 0.0f, 55.0f * (1.0f - HeightNorm));
+								}
+								MeshComp->SetPhysicsLinearVelocity(BodyVel, false, BoneName);
+							}
+						}
+
+						if (!RagdollPelvisBoneName.IsNone() && MeshComp->IsSimulatingPhysics(RagdollPelvisBoneName))
+						{
+							const FVector BackTumbleAxis = FVector::CrossProduct(SlipDir, FVector::UpVector).GetSafeNormal();
+							if (!BackTumbleAxis.IsNearlyZero())
+							{
+								MeshComp->SetPhysicsAngularVelocityInDegrees(BackTumbleAxis * 260.0f, false, RagdollPelvisBoneName);
+							}
+						}
 					}
 				}
-				static const FName HeadBone(TEXT("head"));
-				if (MeshComp->IsSimulatingPhysics(HeadBone))
+				else
 				{
-					MeshComp->SetPhysicsLinearVelocity(Impulse * 1.15f, false, HeadBone);
+					if (!RagdollPelvisBoneName.IsNone() && MeshComp->IsSimulatingPhysics(RagdollPelvisBoneName))
+					{
+						MeshComp->SetPhysicsLinearVelocity(Impulse, false, RagdollPelvisBoneName);
+						const FVector TumbleAxis = FVector::CrossProduct(FVector::UpVector, Impulse.GetSafeNormal()).GetSafeNormal();
+						if (!TumbleAxis.IsNearlyZero())
+						{
+							MeshComp->SetPhysicsAngularVelocityInDegrees(TumbleAxis * 220.0f, false, RagdollPelvisBoneName);
+						}
+					}
+					static const FName HeadBone(TEXT("head"));
+					if (MeshComp->IsSimulatingPhysics(HeadBone))
+					{
+						MeshComp->SetPhysicsLinearVelocity(Impulse * 1.15f, false, HeadBone);
+					}
 				}
 			}
 		}
