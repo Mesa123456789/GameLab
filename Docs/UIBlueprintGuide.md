@@ -264,3 +264,58 @@ Everyone (including the Host) steps onto this physical platform to mark Ready au
     - `TotalRevives` (`int32`)
     - `BaseCoinReward` (`int32`)
     - `BonusCoinReward` (`int32`)
+
+---
+
+## 7. 2-Tab Lobby Station (`WBP_LobbyShop`: Shop + Skill Management) & In-Match Skill Cycling
+
+### A. Converting `WBP_LobbyShop` into a 2-Tab Station
+1. In **`WBP_LobbyShop`**, add two tab buttons (`Btn_TabShop`, `Btn_TabSkills`) above a **`WidgetSwitcher`** (`Switcher_LobbyTabs`):
+   - **Slot `0`**: Your existing Equipment Shop (`ScrollBox_Catalog`).
+   - **Slot `1`**: Skill Management (`ScrollBox_Skills` + Right/Bottom Chant Editor panel).
+2. Clicking **`Btn_TabShop`** calls `Switcher_LobbyTabs -> Set Active Widget Index (0)`. Clicking **`Btn_TabSkills`** calls `Set Active Widget Index (1)` and refreshes the skill list.
+
+### B. Tab 2 — Skill List (`WBP_SkillRow`)
+1. From `Get Owning Player Pawn -> Get Component by Class (UVoiceCastingComponent)` (store as `VoiceComp`):
+   - Bind **`OnEquippedSpellsChanged`** -> refresh the rows & active slot summary.
+   - Loop **`VoiceComp -> GetAllAvailableSpells()`** -> create **`WBP_SkillRow`** per `UVoiceSpellDefinitionDataAsset` -> add to `ScrollBox_Skills`.
+2. Inside **`WBP_SkillRow`** (`Expose on Spawn`: `SpellDef` (`UVoiceSpellDefinitionDataAsset`)):
+   - Display **`SpellDef->Icon`**, **`SpellDef->DisplayName`**, and current chant preview (`VoiceComp->GetIncantationLinesForUI(SpellDef->SpellId)`).
+   - Check **`VoiceComp->IsSpellEquipped(SpellDef->SpellId)`**:
+     - If **False**: `Btn_Equip` shows `"Equip"` (clicking calls **`VoiceComp->EquipSpell(SpellDef->SpellId)`** — automatically swaps Slot 0 when `MaxEquippedSkills == 1`, or fills the next slot when > 1).
+     - If **True**: show `"Equipped"` badge + `Btn_Unequip` (clicking calls **`VoiceComp->UnequipSpell(SpellDef->SpellId)`**).
+   - Clicking **`Btn_EditChant`** selects `SpellDef` into the right/bottom **Chant Editor** panel (`SelectedSpellId = SpellDef->SpellId`).
+
+### C. Tab 2 — Chant Editor & 1-Take Calibration Panel
+- **Load Lines**: call `VoiceComp->GetIncantationLinesForUI(SelectedSpellId, LanguageCode)` and populate a `MultiLineEditableTextBox` (or per-line rows up to `SpellDef->MaxLineCount`, max 8).
+- **Save Chant**: split lines into `TArray<FString>` -> call **`VoiceComp->SetCustomIncantationLines(SelectedSpellId, Lines, LanguageCode)`** (saves locally + syncs to server).
+- **1-Take Voice Calibration** *(helpful for bilingual/invented spells like `"I shall ผลักคุณ"`)*:
+  - Press & hold `Btn_Calibrate`: **`VoiceComp->BeginCalibrateCustomIncantation(SelectedSpellId, FullCustomText, LanguageCode)`**
+  - Release `Btn_Calibrate`: **`VoiceComp->EndCalibrateCustomIncantation(true)`**
+  - Bind **`VoiceComp->OnCalibrationCompleted`** to show `"Calibrated!"` confirmation.
+
+### D. In-Match Active Skill HUD & Scroll-Wheel Cycling (`BP_PlayerFoundation`)
+1. **Scalable Slot Count**:
+   - In **`BP_PlayerFoundation` -> `VoiceCastingComponent` -> Details -> `Max Equipped Skills`**:
+     - Keep **`1`** for single-skill loadouts (`EquipSpell` replaces the slot cleanly).
+     - Set to **`2..8`** later to unlock multi-skill loadouts with Mouse Wheel cycling — **zero UI rewrite needed**.
+2. **Mouse Wheel Input (`BP_PlayerFoundation`)**:
+   - **Mouse Wheel Up**: `VoiceCastingComponent -> CycleEquippedSpell(-1)`
+   - **Mouse Wheel Down**: `VoiceCastingComponent -> CycleEquippedSpell(+1)`
+3. **Push-to-Chant Input (`BP_PlayerFoundation`)**:
+   - **Pressed**: `VoiceCastingComponent -> BeginActiveSpellChant()` *(instead of hardcoding `"Push"`, casts whichever skill is active!)*
+   - **Released**: `VoiceCastingComponent -> EndChant(true)`
+4. **In-Match HUD Active Skill Slot (`WBP_MatchHUD`)**:
+   - Bind **`VoiceCastingComponent -> OnActiveSpellChanged(ActiveSlotIndex, ActiveSpellId, SpellDefinition)`** (and initialize once on `Construct` via **`GetActiveEquippedSpellDefinition()`**).
+   - Update your HUD skill icon & name from `SpellDefinition->Icon` / `SpellDefinition->DisplayName` (hide the slot or show `"No Skill"` if `SpellDefinition` is invalid).
+
+### E. Default Chant Language Dropdown (Synced Across Tab 2 & Settings)
+Use the same `ComboBoxString` pattern on **`UVoiceRecognizerSubsystem`** in **both** `WBP_LobbyShop` (above the Chant Editor in Tab 2) and your Settings menu:
+1. **`Event Construct`**:
+   - **`Clear Options`** on your `ComboBox_Language` (`ComboBoxString`).
+   - Loop **`Get Supported Language Labels()`** (`English`, `ไทย (Thai)`, `日本語 (Japanese)`) -> **`Add Option`**.
+   - Call **`Set Selected Option`** with **`Subsystem -> Get Preferred Language Label()`**.
+   - Bind **`Subsystem -> OnPreferredLanguageChanged`** -> update `ComboBox_Language -> Set Selected Option (LanguageCodeToLabel(NewLanguageCode))`, and in Tab 2 also call **`SelectSpellForEditing`** to reload the chant editor for the new language.
+2. **`ComboBox_Language -> On Selection Changed`**:
+   - Branch `SelectionType != Direct` (or simply pass through): **`Subsystem -> Set Preferred Language By Label(SelectedItem)`**.
+   *(Persists to `GameUserSettings.ini`, automatically updates both Tab 2 and Settings, and applies immediately to Whisper chanting & spellbook saving.)*

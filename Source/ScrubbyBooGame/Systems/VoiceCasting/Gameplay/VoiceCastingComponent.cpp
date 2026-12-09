@@ -55,6 +55,19 @@ void UVoiceCastingComponent::BeginPlay()
 				PlayerOwner->OnRagdollStateChanged.AddUniqueDynamic(this, &UVoiceCastingComponent::HandleOwnerRagdollChanged);
 			}
 		}
+
+		if (bAutoEquipDefaultSpell && EquippedSpellIds.IsEmpty())
+		{
+			for (const TObjectPtr<UVoiceSpellDefinitionDataAsset>& SpellDef : SpellLibrary)
+			{
+				if (SpellDef && !SpellDef->SpellId.IsNone())
+				{
+					EquippedSpellIds.Add(SpellDef->SpellId);
+					ActiveEquippedSlotIndex = 0;
+					break;
+				}
+			}
+		}
 	}
 
 	if (GetNetMode() != NM_DedicatedServer)
@@ -114,6 +127,8 @@ void UVoiceCastingComponent::GetLifetimeReplicatedProps(TArray<FLifetimeProperty
 	DOREPLIFETIME_CONDITION(UVoiceCastingComponent, CustomIncantations, COND_None);
 	DOREPLIFETIME_CONDITION(UVoiceCastingComponent, CooldownEndServerTime, COND_OwnerOnly);
 	DOREPLIFETIME_CONDITION(UVoiceCastingComponent, HoarseEndServerTime, COND_OwnerOnly);
+	DOREPLIFETIME_CONDITION(UVoiceCastingComponent, EquippedSpellIds, COND_None);
+	DOREPLIFETIME_CONDITION(UVoiceCastingComponent, ActiveEquippedSlotIndex, COND_None);
 }
 
 bool UVoiceCastingComponent::IsOwnerLocallyControlled() const
@@ -298,7 +313,7 @@ bool UVoiceCastingComponent::GetEffectiveIncantation(FName SpellId, FName Langua
 	OutText.Reset();
 	OutReadingHint.Reset();
 
-	const FName TargetLang = LanguageCode.IsNone() ? DefaultLanguageCode : LanguageCode;
+	const FName TargetLang = ResolveEffectiveLanguageCode(LanguageCode);
 	for (const FVoiceCustomIncantationEntry& Entry : CustomIncantations)
 	{
 		if (Entry.SpellId == SpellId && !Entry.CustomText.IsEmpty())
@@ -341,9 +356,40 @@ bool UVoiceCastingComponent::IsLocalStreamerSafeModeActive() const
 	return false;
 }
 
+FName UVoiceCastingComponent::GetActiveLanguageCode() const
+{
+	if (IsOwnerLocallyControlled())
+	{
+		if (const UWorld* World = GetWorld())
+		{
+			if (const UGameInstance* GI = World->GetGameInstance())
+			{
+				if (const UVoiceRecognizerSubsystem* Subsystem = GI->GetSubsystem<UVoiceRecognizerSubsystem>())
+				{
+					const FName Preferred = Subsystem->GetPreferredLanguageCode();
+					if (!Preferred.IsNone())
+					{
+						return Preferred;
+					}
+				}
+			}
+		}
+	}
+	return DefaultLanguageCode;
+}
+
+FName UVoiceCastingComponent::ResolveEffectiveLanguageCode(FName LanguageCodeOverride) const
+{
+	if (!LanguageCodeOverride.IsNone())
+	{
+		return FName(*LanguageCodeOverride.ToString().ToLower());
+	}
+	return GetActiveLanguageCode();
+}
+
 FString UVoiceCastingComponent::GetDefaultPresetDisplayText(FName SpellId, FName LanguageCode) const
 {
-	const FName TargetLang = LanguageCode.IsNone() ? DefaultLanguageCode : LanguageCode;
+	const FName TargetLang = ResolveEffectiveLanguageCode(LanguageCode);
 	if (const UVoiceSpellDefinitionDataAsset* Spell = FindSpellDefinition(SpellId))
 	{
 		FVoiceIncantationPreset Preset;
@@ -361,7 +407,7 @@ FString UVoiceCastingComponent::GetDefaultPresetDisplayText(FName SpellId, FName
 
 FString UVoiceCastingComponent::GetDisplayIncantationForUI(FName SpellId, FName LanguageCodeOverride) const
 {
-	const FName EffectiveLang = LanguageCodeOverride.IsNone() ? DefaultLanguageCode : LanguageCodeOverride;
+	const FName EffectiveLang = ResolveEffectiveLanguageCode(LanguageCodeOverride);
 	if (!IsOwnerLocallyControlled() && IsLocalStreamerSafeModeActive())
 	{
 		return GetDefaultPresetDisplayText(SpellId, EffectiveLang);
@@ -434,7 +480,7 @@ bool UVoiceCastingComponent::ValidateAndBeginLocalSession(
 		return false;
 	}
 
-	OutEffectiveLang = LanguageCodeOverride.IsNone() ? DefaultLanguageCode : LanguageCodeOverride;
+	OutEffectiveLang = ResolveEffectiveLanguageCode(LanguageCodeOverride);
 	if (!GetEffectiveIncantation(SpellId, OutEffectiveLang, OutIncantationText, OutReadingHint))
 	{
 		UE_LOG(LogScrubbyVoiceCasting, Warning, TEXT("Chant rejected: No incantation text found for SpellId '%s' (%s)."),
@@ -519,6 +565,239 @@ bool UVoiceCastingComponent::BeginChant(FName SpellId, FName LanguageCodeOverrid
 	}
 
 	return true;
+}
+
+bool UVoiceCastingComponent::BeginActiveSpellChant(FName LanguageCodeOverride)
+{
+	const FName ActiveSpell = GetActiveEquippedSpellId();
+	if (ActiveSpell.IsNone())
+	{
+		return false;
+	}
+	return BeginChant(ActiveSpell, LanguageCodeOverride);
+}
+
+TArray<UVoiceSpellDefinitionDataAsset*> UVoiceCastingComponent::GetAllAvailableSpells() const
+{
+	TArray<UVoiceSpellDefinitionDataAsset*> Result;
+	Result.Reserve(SpellLibrary.Num());
+	for (const TObjectPtr<UVoiceSpellDefinitionDataAsset>& SpellDef : SpellLibrary)
+	{
+		if (SpellDef)
+		{
+			Result.Add(SpellDef.Get());
+		}
+	}
+	return Result;
+}
+
+FName UVoiceCastingComponent::GetActiveEquippedSpellId() const
+{
+	if (EquippedSpellIds.IsValidIndex(ActiveEquippedSlotIndex))
+	{
+		return EquippedSpellIds[ActiveEquippedSlotIndex];
+	}
+	if (EquippedSpellIds.Num() > 0)
+	{
+		return EquippedSpellIds[0];
+	}
+	return NAME_None;
+}
+
+UVoiceSpellDefinitionDataAsset* UVoiceCastingComponent::GetActiveEquippedSpellDefinition() const
+{
+	const FName ActiveId = GetActiveEquippedSpellId();
+	return ActiveId.IsNone() ? nullptr : FindSpellDefinition(ActiveId);
+}
+
+bool UVoiceCastingComponent::IsSpellEquipped(FName SpellId) const
+{
+	return !SpellId.IsNone() && EquippedSpellIds.Contains(SpellId);
+}
+
+int32 UVoiceCastingComponent::GetEquippedSlotIndexForSpell(FName SpellId) const
+{
+	return SpellId.IsNone() ? INDEX_NONE : EquippedSpellIds.Find(SpellId);
+}
+
+bool UVoiceCastingComponent::EquipSpell(FName SpellId, int32 TargetSlotIndex)
+{
+	if ((!IsOwnerLocallyControlled() && GetOwnerRole() != ROLE_Authority) || bLocalChantActive || SpellId.IsNone())
+	{
+		return false;
+	}
+
+	if (!FindSpellDefinition(SpellId))
+	{
+		UE_LOG(LogScrubbyVoiceCasting, Warning, TEXT("EquipSpell rejected: '%s' not found in SpellLibrary."), *SpellId.ToString());
+		return false;
+	}
+
+	const int32 MaxSlots = FMath::Max(1, MaxEquippedSkills);
+	TArray<FName> NextEquipped = EquippedSpellIds;
+	int32 NextActiveSlot = ActiveEquippedSlotIndex;
+
+	const int32 ExistingIdx = NextEquipped.Find(SpellId);
+	if (ExistingIdx != INDEX_NONE)
+	{
+		if (TargetSlotIndex >= 0 && TargetSlotIndex < NextEquipped.Num() && TargetSlotIndex != ExistingIdx)
+		{
+			NextEquipped.Swap(ExistingIdx, TargetSlotIndex);
+			NextActiveSlot = TargetSlotIndex;
+		}
+		else
+		{
+			NextActiveSlot = ExistingIdx;
+		}
+	}
+	else if (TargetSlotIndex >= 0 && TargetSlotIndex < NextEquipped.Num())
+	{
+		NextEquipped[TargetSlotIndex] = SpellId;
+		NextActiveSlot = TargetSlotIndex;
+	}
+	else if (NextEquipped.Num() < MaxSlots)
+	{
+		NextEquipped.Add(SpellId);
+		NextActiveSlot = NextEquipped.Num() - 1;
+	}
+	else
+	{
+		const int32 ReplaceIdx = FMath::Clamp(ActiveEquippedSlotIndex, 0, MaxSlots - 1);
+		if (NextEquipped.IsValidIndex(ReplaceIdx))
+		{
+			NextEquipped[ReplaceIdx] = SpellId;
+			NextActiveSlot = ReplaceIdx;
+		}
+		else
+		{
+			NextEquipped.SetNum(1);
+			NextEquipped[0] = SpellId;
+			NextActiveSlot = 0;
+		}
+	}
+
+	if (NextEquipped.Num() > MaxSlots)
+	{
+		NextEquipped.SetNum(MaxSlots);
+	}
+	NextActiveSlot = NextEquipped.Num() > 0 ? FMath::Clamp(NextActiveSlot, 0, NextEquipped.Num() - 1) : 0;
+
+	if (IsOwnerLocallyControlled())
+	{
+		if (const UWorld* World = GetWorld())
+		{
+			if (const UGameInstance* GI = World->GetGameInstance())
+			{
+				if (UVoiceRecognizerSubsystem* Subsystem = GI->GetSubsystem<UVoiceRecognizerSubsystem>())
+				{
+					Subsystem->SaveEquippedSpells(NextEquipped, NextActiveSlot);
+				}
+			}
+		}
+	}
+
+	if (GetOwnerRole() < ROLE_Authority)
+	{
+		EquippedSpellIds = NextEquipped;
+		ActiveEquippedSlotIndex = NextActiveSlot;
+		OnEquippedSpellsChanged.Broadcast(EquippedSpellIds, ActiveEquippedSlotIndex);
+		OnActiveSpellChanged.Broadcast(ActiveEquippedSlotIndex, GetActiveEquippedSpellId(), GetActiveEquippedSpellDefinition());
+	}
+
+	Server_SetEquippedSpells(NextEquipped, NextActiveSlot);
+	return true;
+}
+
+bool UVoiceCastingComponent::UnequipSpell(FName SpellId)
+{
+	if ((!IsOwnerLocallyControlled() && GetOwnerRole() != ROLE_Authority) || bLocalChantActive || SpellId.IsNone())
+	{
+		return false;
+	}
+
+	const int32 RemoveIdx = EquippedSpellIds.Find(SpellId);
+	if (RemoveIdx == INDEX_NONE)
+	{
+		return false;
+	}
+
+	TArray<FName> NextEquipped = EquippedSpellIds;
+	NextEquipped.RemoveAt(RemoveIdx);
+	const int32 NextActiveSlot = NextEquipped.Num() > 0
+		? FMath::Clamp(ActiveEquippedSlotIndex >= NextEquipped.Num() ? NextEquipped.Num() - 1 : ActiveEquippedSlotIndex, 0, NextEquipped.Num() - 1)
+		: 0;
+
+	if (IsOwnerLocallyControlled())
+	{
+		if (const UWorld* World = GetWorld())
+		{
+			if (const UGameInstance* GI = World->GetGameInstance())
+			{
+				if (UVoiceRecognizerSubsystem* Subsystem = GI->GetSubsystem<UVoiceRecognizerSubsystem>())
+				{
+					Subsystem->SaveEquippedSpells(NextEquipped, NextActiveSlot);
+				}
+			}
+		}
+	}
+
+	if (GetOwnerRole() < ROLE_Authority)
+	{
+		EquippedSpellIds = NextEquipped;
+		ActiveEquippedSlotIndex = NextActiveSlot;
+		OnEquippedSpellsChanged.Broadcast(EquippedSpellIds, ActiveEquippedSlotIndex);
+		OnActiveSpellChanged.Broadcast(ActiveEquippedSlotIndex, GetActiveEquippedSpellId(), GetActiveEquippedSpellDefinition());
+	}
+
+	Server_SetEquippedSpells(NextEquipped, NextActiveSlot);
+	return true;
+}
+
+bool UVoiceCastingComponent::SelectEquippedSpellSlot(int32 SlotIndex)
+{
+	if (!IsOwnerLocallyControlled() || bLocalChantActive || !EquippedSpellIds.IsValidIndex(SlotIndex))
+	{
+		return false;
+	}
+
+	if (ActiveEquippedSlotIndex == SlotIndex)
+	{
+		return true;
+	}
+
+	if (const UWorld* World = GetWorld())
+	{
+		if (const UGameInstance* GI = World->GetGameInstance())
+		{
+			if (UVoiceRecognizerSubsystem* Subsystem = GI->GetSubsystem<UVoiceRecognizerSubsystem>())
+			{
+				Subsystem->SaveEquippedSpells(EquippedSpellIds, SlotIndex);
+			}
+		}
+	}
+
+	if (GetOwnerRole() < ROLE_Authority)
+	{
+		ActiveEquippedSlotIndex = SlotIndex;
+		OnEquippedSpellsChanged.Broadcast(EquippedSpellIds, ActiveEquippedSlotIndex);
+		OnActiveSpellChanged.Broadcast(ActiveEquippedSlotIndex, GetActiveEquippedSpellId(), GetActiveEquippedSpellDefinition());
+	}
+
+	Server_SetActiveSpellSlot(SlotIndex);
+	return true;
+}
+
+bool UVoiceCastingComponent::CycleEquippedSpell(int32 Direction)
+{
+	if (!IsOwnerLocallyControlled() || bLocalChantActive || EquippedSpellIds.Num() <= 1)
+	{
+		return false;
+	}
+
+	const int32 Step = (Direction >= 0) ? 1 : -1;
+	const int32 Count = EquippedSpellIds.Num();
+	const int32 NextIdx = ((ActiveEquippedSlotIndex + Step) % Count + Count) % Count;
+	return SelectEquippedSpellSlot(NextIdx);
 }
 
 bool UVoiceCastingComponent::BeginNoMicHoldCast(FName SpellId, FName LanguageCodeOverride)
@@ -750,7 +1029,7 @@ void UVoiceCastingComponent::SetCustomIncantation(const FVoiceCustomIncantationE
 	CleanEntry.ReadingHint = SanitizeIncantationText(Entry.ReadingHint).Left(MaxCustomIncantationChars);
 	if (CleanEntry.LanguageCode.IsNone())
 	{
-		CleanEntry.LanguageCode = DefaultLanguageCode;
+		CleanEntry.LanguageCode = GetActiveLanguageCode();
 	}
 
 	if (UWorld* World = GetWorld())
@@ -790,7 +1069,7 @@ void UVoiceCastingComponent::SetCustomIncantationLines(FName SpellId, const TArr
 	Entry.SpellId = SpellId;
 	Entry.CustomText = JoinIncantationLines(CappedLines);
 	Entry.ReadingHint = ReadingHint;
-	Entry.LanguageCode = LanguageCodeOverride.IsNone() ? DefaultLanguageCode : LanguageCodeOverride;
+	Entry.LanguageCode = ResolveEffectiveLanguageCode(LanguageCodeOverride);
 	SetCustomIncantation(Entry);
 }
 
@@ -1075,6 +1354,36 @@ TArray<FVoiceChantToken> UVoiceCastingComponent::GetActiveLineTokens() const
 	{
 		OutTokens.Add(AllTokens[Idx]);
 	}
+
+	const UVoiceRecognizerSubsystem* Subsystem = BoundRecognizerSubsystem.Get();
+	if (ActiveLocalInputMode == EVoiceCastInputMode::Voice
+		&& Subsystem
+		&& Subsystem->GetCurrentVADState() == EVoiceVADState::Speech)
+	{
+		bool bHasInProgress = false;
+		for (const FVoiceChantToken& Tok : OutTokens)
+		{
+			if (Tok.State == EVoiceTokenState::InProgress)
+			{
+				bHasInProgress = true;
+				break;
+			}
+		}
+
+		if (!bHasInProgress)
+		{
+			const int32 CommittedIdx = LocalTracker.GetCommittedTargetIndex();
+			for (FVoiceChantToken& Tok : OutTokens)
+			{
+				if (Tok.Index >= CommittedIdx && Tok.State == EVoiceTokenState::Pending)
+				{
+					Tok.State = EVoiceTokenState::InProgress;
+					break;
+				}
+			}
+		}
+	}
+
 	return OutTokens;
 }
 
@@ -1199,6 +1508,38 @@ void UVoiceCastingComponent::SyncSavedCustomIncantationsToServer()
 						Server_SetCustomIncantation(Entry);
 					}
 				}
+
+				const TArray<FName>& SavedEquipped = Subsystem->GetSavedEquippedSpells();
+				TArray<FName> ValidEquipped;
+				const int32 MaxSlots = FMath::Max(1, MaxEquippedSkills);
+				for (const FName& Id : SavedEquipped)
+				{
+					if (ValidEquipped.Num() >= MaxSlots)
+					{
+						break;
+					}
+					if (!Id.IsNone() && FindSpellDefinition(Id))
+					{
+						ValidEquipped.AddUnique(Id);
+					}
+				}
+
+				if (ValidEquipped.Num() > 0)
+				{
+					const int32 ClampedSlot = FMath::Clamp(Subsystem->GetSavedActiveSpellSlotIndex(), 0, ValidEquipped.Num() - 1);
+					Server_SetEquippedSpells(ValidEquipped, ClampedSlot);
+				}
+				else if (bAutoEquipDefaultSpell && EquippedSpellIds.IsEmpty())
+				{
+					for (const TObjectPtr<UVoiceSpellDefinitionDataAsset>& SpellDef : SpellLibrary)
+					{
+						if (SpellDef && !SpellDef->SpellId.IsNone())
+						{
+							Server_SetEquippedSpells({ SpellDef->SpellId }, 0);
+							break;
+						}
+					}
+				}
 			}
 		}
 	}
@@ -1223,7 +1564,7 @@ bool UVoiceCastingComponent::BeginCalibrateCustomIncantation(FName SpellId, cons
 		return false;
 	}
 
-	const FName EffectiveLang = LanguageCodeOverride.IsNone() ? DefaultLanguageCode : LanguageCodeOverride;
+	const FName EffectiveLang = ResolveEffectiveLanguageCode(LanguageCodeOverride);
 	bIsCalibrating = true;
 	bWaitingForCalibrationFlush = false;
 	bSaveCalibrationOnComplete = true;
@@ -1321,6 +1662,7 @@ void UVoiceCastingComponent::BindToRecognizerSubsystem()
 				{
 					UnbindFromRecognizerSubsystem();
 					Subsystem->OnTranscriptReceived.AddUniqueDynamic(this, &UVoiceCastingComponent::HandleSubsystemTranscript);
+					Subsystem->OnVADStateChanged.AddUniqueDynamic(this, &UVoiceCastingComponent::HandleSubsystemVADChanged);
 					BoundRecognizerSubsystem = Subsystem;
 				}
 			}
@@ -1333,8 +1675,17 @@ void UVoiceCastingComponent::UnbindFromRecognizerSubsystem()
 	if (UVoiceRecognizerSubsystem* Subsystem = BoundRecognizerSubsystem.Get())
 	{
 		Subsystem->OnTranscriptReceived.RemoveDynamic(this, &UVoiceCastingComponent::HandleSubsystemTranscript);
+		Subsystem->OnVADStateChanged.RemoveDynamic(this, &UVoiceCastingComponent::HandleSubsystemVADChanged);
 	}
 	BoundRecognizerSubsystem.Reset();
+}
+
+void UVoiceCastingComponent::HandleSubsystemVADChanged(EVoiceVADState NewState)
+{
+	if (bLocalChantActive)
+	{
+		UpdateLocalChantLineProgress(false);
+	}
 }
 
 void UVoiceCastingComponent::HandleSubsystemTranscript(const FVoiceTranscriptPacket& Packet)
@@ -1597,6 +1948,69 @@ void UVoiceCastingComponent::OnRep_HoarseEnd()
 	{
 		OnVoiceFeedbackChanged.Broadcast(EVoiceChantFeedbackReason::Hoarse);
 	}
+}
+
+void UVoiceCastingComponent::OnRep_EquippedSpells()
+{
+	OnEquippedSpellsChanged.Broadcast(EquippedSpellIds, ActiveEquippedSlotIndex);
+	OnActiveSpellChanged.Broadcast(ActiveEquippedSlotIndex, GetActiveEquippedSpellId(), GetActiveEquippedSpellDefinition());
+}
+
+void UVoiceCastingComponent::OnRep_ActiveSpellSlot()
+{
+	OnEquippedSpellsChanged.Broadcast(EquippedSpellIds, ActiveEquippedSlotIndex);
+	OnActiveSpellChanged.Broadcast(ActiveEquippedSlotIndex, GetActiveEquippedSpellId(), GetActiveEquippedSpellDefinition());
+}
+
+bool UVoiceCastingComponent::Server_SetEquippedSpells_Validate(const TArray<FName>& NewEquippedSpellIds, int32 NewActiveSlotIndex)
+{
+	return NewEquippedSpellIds.Num() <= 16 && NewActiveSlotIndex >= 0;
+}
+
+void UVoiceCastingComponent::Server_SetEquippedSpells_Implementation(const TArray<FName>& NewEquippedSpellIds, int32 NewActiveSlotIndex)
+{
+	const int32 MaxSlots = FMath::Max(1, MaxEquippedSkills);
+	TArray<FName> Sanitized;
+	Sanitized.Reserve(MaxSlots);
+	for (const FName& Id : NewEquippedSpellIds)
+	{
+		if (Sanitized.Num() >= MaxSlots)
+		{
+			break;
+		}
+		if (!Id.IsNone() && FindSpellDefinition(Id))
+		{
+			Sanitized.AddUnique(Id);
+		}
+	}
+
+	EquippedSpellIds = MoveTemp(Sanitized);
+	ActiveEquippedSlotIndex = EquippedSpellIds.Num() > 0
+		? FMath::Clamp(NewActiveSlotIndex, 0, EquippedSpellIds.Num() - 1)
+		: 0;
+
+	// Listen-server parity
+	OnRep_EquippedSpells();
+}
+
+bool UVoiceCastingComponent::Server_SetActiveSpellSlot_Validate(int32 NewActiveSlotIndex)
+{
+	return NewActiveSlotIndex >= 0 && NewActiveSlotIndex < 16;
+}
+
+void UVoiceCastingComponent::Server_SetActiveSpellSlot_Implementation(int32 NewActiveSlotIndex)
+{
+	if (EquippedSpellIds.IsEmpty())
+	{
+		ActiveEquippedSlotIndex = 0;
+	}
+	else
+	{
+		ActiveEquippedSlotIndex = FMath::Clamp(NewActiveSlotIndex, 0, EquippedSpellIds.Num() - 1);
+	}
+
+	// Listen-server parity
+	OnRep_ActiveSpellSlot();
 }
 
 bool UVoiceCastingComponent::Server_SetCustomIncantation_Validate(const FVoiceCustomIncantationEntry& Entry)

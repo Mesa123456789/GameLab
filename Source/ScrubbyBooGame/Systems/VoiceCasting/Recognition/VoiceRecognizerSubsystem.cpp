@@ -5,6 +5,7 @@
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/GameViewportClient.h"
+#include "HAL/FileManager.h"
 #include "HAL/IConsoleManager.h"
 #include "HAL/PlatformMisc.h"
 #include "Misc/Base64.h"
@@ -96,13 +97,16 @@ void UVoiceRecognizerSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	LocalBackend = MoveTemp(WhisperBackend);
 
 	LoadSavedPerformanceTier();
+	LoadSavedModelAndGpuOverrides();
 	LoadStreamerSafeMode();
 	LoadSavedCustomIncantations();
+	LoadSavedEquippedSpells();
+	LoadSavedPreferredLanguage();
 	RegisterConsoleCommands();
 
 	FString InitialModel;
 	bool bInitialGpu = false;
-	ResolveTierSettings(ActivePerformanceTier, InitialModel, bInitialGpu);
+	ResolveEffectiveBackendSettings(InitialModel, bInitialGpu);
 	LocalBackend->SetUseGpu(bInitialGpu);
 	InitializeBackend(InitialModel);
 }
@@ -229,9 +233,13 @@ void UVoiceRecognizerSubsystem::SetPerformanceTier(EVoicePerformanceTier NewTier
 	ActivePerformanceTier = NewTier;
 	SavePerformanceTier(NewTier);
 
+	SavedSelectedModelOverride.Reset();
+	SavedUseGpuOverride = INDEX_NONE;
+	SaveModelAndGpuOverrides();
+
 	FString TargetModel;
 	bool bTargetGpu = false;
-	ResolveTierSettings(NewTier, TargetModel, bTargetGpu);
+	ResolveEffectiveBackendSettings(TargetModel, bTargetGpu);
 
 	if (LocalBackend.IsValid())
 	{
@@ -251,6 +259,81 @@ void UVoiceRecognizerSubsystem::SetPerformanceTier(EVoicePerformanceTier NewTier
 bool UVoiceRecognizerSubsystem::IsGpuAccelerationAvailable() const
 {
 	return LocalBackend.IsValid() && LocalBackend->HasGpuSupport();
+}
+
+TArray<FString> UVoiceRecognizerSubsystem::GetAvailableVoiceModels() const
+{
+	TArray<FString> FoundModels;
+	const FString ModelsDir = FPaths::Combine(FPaths::ProjectContentDir(), TEXT("ScrubbyBoo"), TEXT("VoiceCasting"), TEXT("Models"));
+	IFileManager::Get().FindFiles(FoundModels, *(ModelsDir / TEXT("*.bin")), true, false);
+	FoundModels.Sort();
+	return FoundModels;
+}
+
+void UVoiceRecognizerSubsystem::SetSelectedVoiceModel(const FString& ModelFileName)
+{
+	const FString Trimmed = ModelFileName.TrimStartAndEnd();
+	SavedSelectedModelOverride = Trimmed.IsEmpty() ? FString() : FPaths::GetCleanFilename(Trimmed);
+	SaveModelAndGpuOverrides();
+
+	FString TargetModel;
+	bool bTargetGpu = false;
+	ResolveEffectiveBackendSettings(TargetModel, bTargetGpu);
+
+	if (LocalBackend.IsValid())
+	{
+		LocalBackend->SetUseGpu(bTargetGpu);
+		LocalBackend->InitializeAsync(TargetModel);
+	}
+
+	UE_LOG(
+		LogScrubbyVoiceCasting,
+		Log,
+		TEXT("SelectedVoiceModel set to '%s' (override='%s', GPU=%s)."),
+		*TargetModel,
+		*SavedSelectedModelOverride,
+		bTargetGpu ? TEXT("Requested") : TEXT("CPU"));
+}
+
+FString UVoiceRecognizerSubsystem::GetSelectedVoiceModel() const
+{
+	FString EffectiveModel;
+	bool bEffectiveGpu = false;
+	ResolveEffectiveBackendSettings(EffectiveModel, bEffectiveGpu);
+	return EffectiveModel;
+}
+
+void UVoiceRecognizerSubsystem::SetUseGpuAcceleration(bool bEnable)
+{
+	SavedUseGpuOverride = bEnable ? 1 : 0;
+	SaveModelAndGpuOverrides();
+
+	FString TargetModel;
+	bool bTargetGpu = false;
+	ResolveEffectiveBackendSettings(TargetModel, bTargetGpu);
+
+	if (LocalBackend.IsValid())
+	{
+		LocalBackend->SetUseGpu(bTargetGpu);
+		LocalBackend->InitializeAsync(TargetModel);
+	}
+
+	UE_LOG(
+		LogScrubbyVoiceCasting,
+		Log,
+		TEXT("UseGpuAcceleration override set to %s -> EffectiveGPU=%s (Supported=%s), Model='%s'."),
+		bEnable ? TEXT("ON") : TEXT("OFF"),
+		bTargetGpu ? TEXT("Requested") : TEXT("CPU"),
+		IsGpuAccelerationAvailable() ? TEXT("Yes") : TEXT("No"),
+		*TargetModel);
+}
+
+bool UVoiceRecognizerSubsystem::GetUseGpuAcceleration() const
+{
+	FString EffectiveModel;
+	bool bEffectiveGpu = false;
+	ResolveEffectiveBackendSettings(EffectiveModel, bEffectiveGpu);
+	return bEffectiveGpu && IsGpuAccelerationAvailable();
 }
 
 void UVoiceRecognizerSubsystem::SetStreamerSafeSubtitlesEnabled(bool bEnabled)
@@ -360,6 +443,62 @@ void UVoiceRecognizerSubsystem::ResolveTierSettings(EVoicePerformanceTier Tier, 
 			OutModelFile = FPaths::FileExists(BasePath) ? TEXT("ggml-base-q5_1.bin") : TEXT("ggml-small-q5_1.bin");
 		}
 		break;
+	}
+}
+
+void UVoiceRecognizerSubsystem::LoadSavedModelAndGpuOverrides()
+{
+	SavedSelectedModelOverride.Reset();
+	SavedUseGpuOverride = INDEX_NONE;
+	if (!GConfig)
+	{
+		return;
+	}
+
+	FString LoadedModel;
+	if (GConfig->GetString(TEXT("VoiceCasting"), TEXT("SelectedModel"), LoadedModel, GGameUserSettingsIni))
+	{
+		LoadedModel = LoadedModel.TrimStartAndEnd();
+		if (!LoadedModel.IsEmpty())
+		{
+			SavedSelectedModelOverride = FPaths::GetCleanFilename(LoadedModel);
+		}
+	}
+
+	int32 LoadedGpuOverride = INDEX_NONE;
+	if (GConfig->GetInt(TEXT("VoiceCasting"), TEXT("UseGpuOverride"), LoadedGpuOverride, GGameUserSettingsIni))
+	{
+		if (LoadedGpuOverride == 0 || LoadedGpuOverride == 1)
+		{
+			SavedUseGpuOverride = LoadedGpuOverride;
+		}
+	}
+}
+
+void UVoiceRecognizerSubsystem::SaveModelAndGpuOverrides()
+{
+	if (!GConfig)
+	{
+		return;
+	}
+
+	GConfig->SetString(TEXT("VoiceCasting"), TEXT("SelectedModel"), *SavedSelectedModelOverride, GGameUserSettingsIni);
+	GConfig->SetInt(TEXT("VoiceCasting"), TEXT("UseGpuOverride"), SavedUseGpuOverride, GGameUserSettingsIni);
+	GConfig->Flush(false, GGameUserSettingsIni);
+}
+
+void UVoiceRecognizerSubsystem::ResolveEffectiveBackendSettings(FString& OutModelFile, bool& OutUseGpu) const
+{
+	ResolveTierSettings(ActivePerformanceTier, OutModelFile, OutUseGpu);
+
+	if (!SavedSelectedModelOverride.IsEmpty())
+	{
+		OutModelFile = SavedSelectedModelOverride;
+	}
+
+	if (SavedUseGpuOverride != INDEX_NONE)
+	{
+		OutUseGpu = (SavedUseGpuOverride != 0) && IsGpuAccelerationAvailable();
 	}
 }
 
@@ -995,6 +1134,159 @@ void UVoiceRecognizerSubsystem::PersistCustomIncantations()
 	}
 
 	GConfig->SetArray(TEXT("VoiceCasting.CustomIncantations"), TEXT("Entries"), RawEntries, GGameUserSettingsIni);
+	GConfig->Flush(false, GGameUserSettingsIni);
+}
+
+void UVoiceRecognizerSubsystem::LoadSavedEquippedSpells()
+{
+	SavedEquippedSpellIds.Reset();
+	SavedActiveSpellSlotIndex = 0;
+	if (!GConfig)
+	{
+		return;
+	}
+
+	FString RawEquipped;
+	if (GConfig->GetString(TEXT("VoiceCasting"), TEXT("EquippedSpells"), RawEquipped, GGameUserSettingsIni))
+	{
+		TArray<FString> Parts;
+		RawEquipped.ParseIntoArray(Parts, TEXT(","), true);
+		for (FString& Part : Parts)
+		{
+			Part = Part.TrimStartAndEnd();
+			if (!Part.IsEmpty())
+			{
+				const FName SpellId(*Part);
+				if (!SpellId.IsNone())
+				{
+					SavedEquippedSpellIds.AddUnique(SpellId);
+				}
+			}
+		}
+	}
+
+	int32 LoadedSlot = 0;
+	if (GConfig->GetInt(TEXT("VoiceCasting"), TEXT("ActiveSpellSlot"), LoadedSlot, GGameUserSettingsIni))
+	{
+		SavedActiveSpellSlotIndex = FMath::Max(0, LoadedSlot);
+	}
+}
+
+void UVoiceRecognizerSubsystem::SaveEquippedSpells(const TArray<FName>& SpellIds, int32 ActiveSlotIndex)
+{
+	SavedEquippedSpellIds.Reset();
+	for (const FName& Id : SpellIds)
+	{
+		if (!Id.IsNone())
+		{
+			SavedEquippedSpellIds.AddUnique(Id);
+		}
+	}
+	SavedActiveSpellSlotIndex = SavedEquippedSpellIds.Num() > 0
+		? FMath::Clamp(ActiveSlotIndex, 0, SavedEquippedSpellIds.Num() - 1)
+		: 0;
+
+	if (!GConfig)
+	{
+		return;
+	}
+
+	TArray<FString> Parts;
+	Parts.Reserve(SavedEquippedSpellIds.Num());
+	for (const FName& Id : SavedEquippedSpellIds)
+	{
+		Parts.Add(Id.ToString());
+	}
+
+	GConfig->SetString(TEXT("VoiceCasting"), TEXT("EquippedSpells"), *FString::Join(Parts, TEXT(",")), GGameUserSettingsIni);
+	GConfig->SetInt(TEXT("VoiceCasting"), TEXT("ActiveSpellSlot"), SavedActiveSpellSlotIndex, GGameUserSettingsIni);
+	GConfig->Flush(false, GGameUserSettingsIni);
+}
+
+TArray<FString> UVoiceRecognizerSubsystem::GetSupportedLanguageLabels()
+{
+	return {
+		TEXT("English"),
+		TEXT("\u0E44\u0E17\u0E22 (Thai)"),
+		TEXT("\u65E5\u672C\u8A9E (Japanese)")
+	};
+}
+
+FName UVoiceRecognizerSubsystem::LanguageLabelToCode(const FString& DisplayLabel)
+{
+	const FString Clean = DisplayLabel.TrimStartAndEnd().ToLower();
+	if (Clean.Equals(TEXT("th")) || Clean.Contains(TEXT("thai")) || Clean.Contains(TEXT("\u0E44\u0E17\u0E22")))
+	{
+		return FName(TEXT("th"));
+	}
+	if (Clean.Equals(TEXT("ja")) || Clean.Equals(TEXT("jp")) || Clean.Contains(TEXT("japanese")) || Clean.Contains(TEXT("\u65E5\u672C\u8A9E")))
+	{
+		return FName(TEXT("ja"));
+	}
+	return FName(TEXT("en"));
+}
+
+FString UVoiceRecognizerSubsystem::LanguageCodeToLabel(FName LanguageCode)
+{
+	const FName Normalized = LanguageLabelToCode(LanguageCode.ToString());
+	if (Normalized == FName(TEXT("th")))
+	{
+		return TEXT("\u0E44\u0E17\u0E22 (Thai)");
+	}
+	if (Normalized == FName(TEXT("ja")))
+	{
+		return TEXT("\u65E5\u672C\u8A9E (Japanese)");
+	}
+	return TEXT("English");
+}
+
+void UVoiceRecognizerSubsystem::SetPreferredLanguageCode(FName LanguageCode)
+{
+	const FName Normalized = LanguageLabelToCode(LanguageCode.ToString());
+	if (PreferredLanguageCode == Normalized)
+	{
+		return;
+	}
+
+	PreferredLanguageCode = Normalized;
+	SavePreferredLanguage();
+	OnPreferredLanguageChanged.Broadcast(PreferredLanguageCode);
+	UE_LOG(LogScrubbyVoiceCasting, Log, TEXT("Preferred default voice language set to '%s'."), *PreferredLanguageCode.ToString());
+}
+
+void UVoiceRecognizerSubsystem::SetPreferredLanguageByLabel(const FString& DisplayLabel)
+{
+	SetPreferredLanguageCode(LanguageLabelToCode(DisplayLabel));
+}
+
+FString UVoiceRecognizerSubsystem::GetPreferredLanguageLabel() const
+{
+	return LanguageCodeToLabel(PreferredLanguageCode);
+}
+
+void UVoiceRecognizerSubsystem::LoadSavedPreferredLanguage()
+{
+	PreferredLanguageCode = FName(TEXT("en"));
+	if (!GConfig)
+	{
+		return;
+	}
+
+	FString SavedLang;
+	if (GConfig->GetString(TEXT("VoiceCasting"), TEXT("PreferredLanguage"), SavedLang, GGameUserSettingsIni))
+	{
+		PreferredLanguageCode = LanguageLabelToCode(SavedLang);
+	}
+}
+
+void UVoiceRecognizerSubsystem::SavePreferredLanguage()
+{
+	if (!GConfig)
+	{
+		return;
+	}
+
+	GConfig->SetString(TEXT("VoiceCasting"), TEXT("PreferredLanguage"), *PreferredLanguageCode.ToString(), GGameUserSettingsIni);
 	GConfig->Flush(false, GGameUserSettingsIni);
 }
 

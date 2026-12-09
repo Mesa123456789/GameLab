@@ -169,11 +169,11 @@ struct SCRUBBYBOOGAME_API FVoiceSessionParams
 
 	/** Maximum sliding window length in seconds dispatched per partial inference pass. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ScrubbyBoo|VoiceCasting", meta = (ClampMin = "1.5", ClampMax = "12.0"))
-	float SlidingWindowSeconds = 3.5f;
+	float SlidingWindowSeconds = 2.5f;
 
 	/** Interval in seconds between sliding-window inference dispatches while speaking. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ScrubbyBoo|VoiceCasting", meta = (ClampMin = "0.1", ClampMax = "1.5"))
-	float InferenceStepSeconds = 0.275f;
+	float InferenceStepSeconds = 0.12f;
 };
 
 /** Transcript packet emitted back to the Game Thread after an inference pass. */

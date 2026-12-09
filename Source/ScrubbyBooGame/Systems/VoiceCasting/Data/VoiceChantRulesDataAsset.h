@@ -51,11 +51,11 @@ public:
 
 	/** Maximum sliding audio window (seconds) dispatched per live partial inference pass. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting", meta = (ClampMin = "1.5", ClampMax = "12.0"))
-	float SlidingWindowSeconds = 3.5f;
+	float SlidingWindowSeconds = 2.5f;
 
 	/** Interval (seconds) between live partial inference dispatches while speaking. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting", meta = (ClampMin = "0.1", ClampMax = "1.5"))
-	float InferenceStepSeconds = 0.275f;
+	float InferenceStepSeconds = 0.12f;
 
 	/** When true, chanting and casting report noise to nearby AScrubbyGhostAIController listeners. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting")

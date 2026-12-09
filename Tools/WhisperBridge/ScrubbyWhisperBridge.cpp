@@ -65,6 +65,7 @@ extern "C"
 		whisper_context_params ContextParams = whisper_context_default_params();
 		bool bAttemptGpu = (use_gpu != 0);
 		ContextParams.use_gpu = bAttemptGpu;
+		ContextParams.flash_attn = bAttemptGpu;
 
 		whisper_context* Context = whisper_init_from_file_with_params(model_path_utf8, ContextParams);
 		if (!Context && bAttemptGpu)
@@ -72,6 +73,7 @@ extern "C"
 			// Fallback gracefully to CPU if GPU backend initialization fails.
 			bAttemptGpu = false;
 			ContextParams.use_gpu = false;
+			ContextParams.flash_attn = false;
 			Context = whisper_init_from_file_with_params(model_path_utf8, ContextParams);
 		}
 
@@ -184,18 +186,13 @@ extern "C"
 		Params.abort_callback = &BridgeAbortCallback;
 		Params.abort_callback_user_data = Instance;
 
-		// Use full 30s encoder context on GPU for maximum accuracy; on CPU keep a safe 512-frame floor
-		// so short 1s incantations do not suffer positional-embedding truncation or repetition loops.
-		if (Instance->bUsingGpu)
-		{
-			Params.audio_ctx = 0;
-		}
-		else
+		// Dynamically size encoder audio_ctx to match the sliding window (~2.5-3.5s) on both GPU and CPU
+		// instead of padding every window to 30s (1500 frames), multiplying throughput with a 320-frame safe floor.
 		{
 			const double DurationSec = static_cast<double>(num_samples) / 16000.0;
 			const int RequiredFrames = static_cast<int>(std::ceil(DurationSec * 50.0)) + 64;
 			const int RoundedCtx = ((RequiredFrames + 63) / 64) * 64;
-			const int ClampedCtx = std::clamp(RoundedCtx, 512, 1500);
+			const int ClampedCtx = std::clamp(RoundedCtx, 320, 1500);
 			Params.audio_ctx = (ClampedCtx >= 1500) ? 0 : ClampedCtx;
 		}
 
