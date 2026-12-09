@@ -133,3 +133,13 @@ void UScrubbyProgressionSubsystem::ServerClearPendingMissionLoadout()
 	PendingMissionLoadout.Empty();
 	PendingShopCatalog = nullptr;
 }
+
+void UScrubbyProgressionSubsystem::ServerSetPendingMissionJob(const FScrubbyPendingJobTransit& InJob)
+{
+	PendingMissionJob = InJob;
+}
+
+void UScrubbyProgressionSubsystem::ServerClearPendingMissionJob()
+{
+	PendingMissionJob = FScrubbyPendingJobTransit();
+}

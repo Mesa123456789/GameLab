@@ -48,6 +48,18 @@ public:
 	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "ScrubbyBoo|Mission")
 	void ServerReturnToLobby();
 
+	/** Returns the active JobId forwarded from Lobby Job Board (NAME_None when launched standalone). */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|Mission")
+	FName GetActiveJobId() const { return ActiveJobId; }
+
+	/** Returns the active Job display name forwarded from Lobby Job Board. */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|Mission")
+	FText GetActiveJobDisplayName() const { return ActiveJobDisplayName; }
+
+	/** Returns the active Job reward multiplier applied to BaseWinCoins. */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|Mission")
+	float GetActiveJobRewardMultiplier() const { return ActiveJobRewardMultiplier; }
+
 protected:
 	/** Lobby map package path returned to when a mission ends. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Mission")
@@ -72,6 +84,18 @@ protected:
 	/** Mission difficulty preset controlling Chaos Director pacing. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "ScrubbyBoo|Mission")
 	EScrubbyMissionDifficulty MissionDifficulty = EScrubbyMissionDifficulty::Normal;
+
+	/** Active contract JobId carried from the Lobby Job Board (if any). */
+	UPROPERTY(BlueprintReadOnly, Category = "ScrubbyBoo|Mission")
+	FName ActiveJobId = NAME_None;
+
+	/** Active contract title carried from the Lobby Job Board (if any). */
+	UPROPERTY(BlueprintReadOnly, Category = "ScrubbyBoo|Mission")
+	FText ActiveJobDisplayName;
+
+	/** Payout multiplier carried from the active Job definition (1.0x when standalone). */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "ScrubbyBoo|Mission", meta = (ClampMin = "0.1"))
+	float ActiveJobRewardMultiplier = 1.0f;
 
 	/** When true, automatically scales registered cleaning tasks for 1-4 players using MatchSeed. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Mission")

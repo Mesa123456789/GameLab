@@ -3,6 +3,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Multiplayer/ScrubbyJobCatalogDataAsset.h"
 #include "Subsystems/GameInstanceSubsystem.h"
 #include "Systems/Progression/ScrubbyProgressionTypes.h"
 #include "ScrubbyProgressionSubsystem.generated.h"
@@ -86,6 +87,15 @@ public:
 	/** Server-only: clears pending loadout once spawned in the match map. */
 	void ServerClearPendingMissionLoadout();
 
+	/** Server-only: stores the active Job selection across Lobby -> Match ServerTravel. */
+	void ServerSetPendingMissionJob(const FScrubbyPendingJobTransit& InJob);
+
+	/** Returns the pending job snapshot forwarded from the Lobby (bHasPendingJob == false if launched standalone). */
+	const FScrubbyPendingJobTransit& GetPendingMissionJob() const { return PendingMissionJob; }
+
+	/** Server-only: clears the pending job snapshot once consumed by MissionGameMode. */
+	void ServerClearPendingMissionJob();
+
 private:
 	static constexpr int32 MaxEquipmentLevel = 3;
 	static const FString SaveSlotName;
@@ -97,4 +107,7 @@ private:
 
 	UPROPERTY(Transient)
 	TObjectPtr<UScrubbyShopCatalogDataAsset> PendingShopCatalog;
+
+	UPROPERTY(Transient)
+	FScrubbyPendingJobTransit PendingMissionJob;
 };

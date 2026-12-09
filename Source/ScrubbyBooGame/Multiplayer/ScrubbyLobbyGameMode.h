@@ -9,6 +9,8 @@
 
 class AController;
 class APlayerController;
+class UWorld;
+class UScrubbyJobCatalogDataAsset;
 class UScrubbyShopCatalogDataAsset;
 
 /**
@@ -28,9 +30,17 @@ public:
 	bool TryStartMatch(const FString& OverrideMatchMapPath = TEXT(""));
 
 protected:
-	/** Default match map package path used when the host starts the game. */
+	/** Default match map package path fallback when no JobCatalog default or DefaultMatchMapAsset is set. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Lobby")
-	FString DefaultMatchMapPath = TEXT("/Game/ScrubbyBoo/Maps/Lvl_Main");
+	FString DefaultMatchMapPath = TEXT("/Game/ScrubbyBoo/Maps/Lvl_Test_Cleaning");
+
+	/** Type-safe Unreal map fallback used when JobCatalog has no selected map (prefer over raw DefaultMatchMapPath). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Lobby|Jobs")
+	TSoftObjectPtr<UWorld> DefaultMatchMapAsset;
+
+	/** Job Catalog DataAsset published to AScrubbyLobbyGameState on BeginPlay (assign DA_JobCatalog in BP_LobbyGameMode). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Lobby|Jobs")
+	TObjectPtr<UScrubbyJobCatalogDataAsset> DefaultJobCatalog;
 
 	/** Fallback max player limit when opened directly in PIE without CreateSession (GDD: 1-4 players). */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Lobby", meta = (ClampMin = "1", ClampMax = "16"))

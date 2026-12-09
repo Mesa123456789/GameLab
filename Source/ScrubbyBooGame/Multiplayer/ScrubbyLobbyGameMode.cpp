@@ -5,6 +5,8 @@
 #include "Engine/World.h"
 #include "GameFramework/Controller.h"
 #include "GameFramework/PlayerController.h"
+#include "Misc/PackageName.h"
+#include "Multiplayer/ScrubbyJobCatalogDataAsset.h"
 #include "Multiplayer/ScrubbyLobbyGameState.h"
 #include "Multiplayer/ScrubbyLobbyPlayerController.h"
 #include "Multiplayer/ScrubbyLobbyPlayerState.h"
@@ -47,6 +49,10 @@ void AScrubbyLobbyGameMode::BeginPlay()
 		if (DefaultShopCatalog)
 		{
 			LobbyGS->ServerSetShopCatalog(DefaultShopCatalog);
+		}
+		if (DefaultJobCatalog)
+		{
+			LobbyGS->ServerSetJobCatalog(DefaultJobCatalog);
 		}
 	}
 }
@@ -144,21 +150,57 @@ bool AScrubbyLobbyGameMode::TryStartMatch(const FString& OverrideMatchMapPath)
 		return false;
 	}
 
-	FString TargetMap = OverrideMatchMapPath.TrimStartAndEnd();
-	if (TargetMap.IsEmpty())
+	auto NormalizeMapPkg = [](const FString& RawPath) -> FString
 	{
-		const FString BoardMap = LobbyGS->GetSelectedMapPath().TrimStartAndEnd();
-		TargetMap = BoardMap.IsEmpty() ? DefaultMatchMapPath : BoardMap;
+		FString Clean = RawPath.TrimStartAndEnd();
+		FString BeforeQuery;
+		if (Clean.Split(TEXT("?"), &BeforeQuery, nullptr))
+		{
+			Clean = BeforeQuery;
+		}
+		if (!Clean.IsEmpty() && FPackageName::IsValidObjectPath(Clean))
+		{
+			return FPackageName::ObjectPathToPackageName(Clean);
+		}
+		return Clean;
+	};
+
+	FScrubbyJobDefinition SelectedJob;
+	const bool bHasSelectedJob = LobbyGS->GetSelectedJobDefinition(SelectedJob);
+
+	TArray<FString> MapCandidates;
+	MapCandidates.Add(NormalizeMapPkg(OverrideMatchMapPath));
+	if (bHasSelectedJob)
+	{
+		MapCandidates.Add(NormalizeMapPkg(SelectedJob.GetMapPackagePath()));
 	}
-	FString CleanMap;
-	if (TargetMap.Split(TEXT("?"), &CleanMap, nullptr))
+	MapCandidates.Add(NormalizeMapPkg(LobbyGS->GetSelectedMapPath()));
+	if (!DefaultMatchMapAsset.IsNull())
 	{
-		TargetMap = CleanMap;
+		MapCandidates.Add(NormalizeMapPkg(DefaultMatchMapAsset.ToSoftObjectPath().GetLongPackageName()));
+	}
+	MapCandidates.Add(NormalizeMapPkg(DefaultMatchMapPath));
+
+	FString TargetMap;
+	for (const FString& Candidate : MapCandidates)
+	{
+		if (Candidate.IsEmpty())
+		{
+			continue;
+		}
+
+		if (FPackageName::DoesPackageExist(Candidate))
+		{
+			TargetMap = Candidate;
+			break;
+		}
+
+		UE_LOG(LogScrubbyBooGame, Warning, TEXT("TryStartMatch skipping missing map package '%s'."), *Candidate);
 	}
 
 	if (TargetMap.IsEmpty())
 	{
-		UE_LOG(LogScrubbyBooGame, Warning, TEXT("TryStartMatch failed: DefaultMatchMapPath is empty."));
+		UE_LOG(LogScrubbyBooGame, Error, TEXT("TryStartMatch aborted: no valid map package exists in override, Job Board, or LobbyGameMode defaults."));
 		return false;
 	}
 
@@ -210,6 +252,16 @@ bool AScrubbyLobbyGameMode::TryStartMatch(const FString& OverrideMatchMapPath)
 				? LobbyGS->GetShopCatalog()
 				: DefaultShopCatalog.Get();
 			ProgSub->ServerSetPendingMissionLoadout(LobbyGS->GetMissionLoadout(), EffectiveCatalog);
+
+			FScrubbyPendingJobTransit PendingJob;
+			PendingJob.bHasPendingJob = true;
+			PendingJob.JobId = bHasSelectedJob ? SelectedJob.JobId : LobbyGS->GetSelectedJobId();
+			PendingJob.DisplayName = LobbyGS->GetSelectedJobDisplayName();
+			PendingJob.MapPackagePath = TargetMap;
+			PendingJob.Difficulty = LobbyGS->GetSelectedDifficulty();
+			PendingJob.MatchSeed = LobbyGS->GetSelectedMatchSeed();
+			PendingJob.RewardMultiplier = bHasSelectedJob ? FMath::Max(0.1f, SelectedJob.RewardMultiplier) : 1.0f;
+			ProgSub->ServerSetPendingMissionJob(PendingJob);
 		}
 	}
 

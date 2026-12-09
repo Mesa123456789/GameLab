@@ -4,6 +4,7 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/GameStateBase.h"
+#include "Multiplayer/ScrubbyJobCatalogDataAsset.h"
 #include "Multiplayer/ScrubbySessionTypes.h"
 #include "Systems/Director/ScrubbyChaosDirectorTypes.h"
 #include "Systems/Progression/ScrubbyProgressionTypes.h"
@@ -14,6 +15,7 @@ class UScrubbyShopCatalogDataAsset;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnScrubbyLobbyStateUpdated);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FOnScrubbyLobbyJobSelectionChanged, const FString&, MapPath, EScrubbyMissionDifficulty, Difficulty, int32, MatchSeed);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnScrubbyLobbyJobCatalogChanged, UScrubbyJobCatalogDataAsset*, JobCatalog);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnScrubbyLobbyMissionLoadoutChanged, const TArray<FScrubbyMissionLoadoutEntry>&, MissionLoadout);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FOnScrubbyLobbyStartCountdownChanged, bool, bIsActive, float, RemainingSeconds, float, TotalDuration);
 
@@ -44,6 +46,10 @@ public:
 	UPROPERTY(BlueprintAssignable, Category = "ScrubbyBoo|Lobby")
 	FOnScrubbyLobbyJobSelectionChanged OnJobSelectionChanged;
 
+	/** Fires on Server and all Clients whenever the replicated JobCatalog DataAsset updates. */
+	UPROPERTY(BlueprintAssignable, Category = "ScrubbyBoo|Lobby|Jobs")
+	FOnScrubbyLobbyJobCatalogChanged OnJobCatalogChanged;
+
 	/** Fires on Server and all Clients whenever the shared Mission Loadout changes. */
 	UPROPERTY(BlueprintAssignable, Category = "ScrubbyBoo|Shop")
 	FOnScrubbyLobbyMissionLoadoutChanged OnMissionLoadoutChanged;
@@ -59,6 +65,22 @@ public:
 	/** Server-only setter updating Job Board (#02) map path, difficulty, and deterministic seed. */
 	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "ScrubbyBoo|Lobby")
 	void ServerSetJobSelection(const FString& InMapPath, EScrubbyMissionDifficulty InDifficulty, int32 InSeed = 0);
+
+	/** Server-only setter binding the JobCatalog DataAsset and auto-selecting its default job when unset. */
+	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "ScrubbyBoo|Lobby|Jobs")
+	void ServerSetJobCatalog(UScrubbyJobCatalogDataAsset* InCatalog);
+
+	/** Server-only setter selecting a contract by JobId from JobCatalog. Returns true if applied. */
+	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "ScrubbyBoo|Lobby|Jobs")
+	bool ServerSelectJobById(FName JobId, EScrubbyMissionDifficulty InDifficulty, int32 InSeed = 0);
+
+	/** Server-only setter changing only the selected contract JobId/map while preserving Difficulty & Seed. */
+	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "ScrubbyBoo|Lobby|Jobs")
+	bool ServerSelectJob(FName JobId);
+
+	/** Server-only setter changing only the selected mission Difficulty while preserving the selected Job/map. */
+	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "ScrubbyBoo|Lobby|Jobs")
+	void ServerSetDifficulty(EScrubbyMissionDifficulty InDifficulty);
 
 	/** Server-only setter binding the active ShopCatalog DataAsset replicated to clients. */
 	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "ScrubbyBoo|Shop")
@@ -135,6 +157,26 @@ public:
 	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|Lobby")
 	int32 GetSelectedMatchSeed() const { return SelectedMatchSeed; }
 
+	/** Returns the replicated JobCatalog DataAsset configured for this lobby. */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|Lobby|Jobs")
+	UScrubbyJobCatalogDataAsset* GetJobCatalog() const { return JobCatalog; }
+
+	/** Returns the currently selected JobId (NAME_None if selected via raw map path or before selection). */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|Lobby|Jobs")
+	FName GetSelectedJobId() const { return SelectedJobId; }
+
+	/** Returns all available jobs from the replicated JobCatalog for populating WBP_JobBoard. */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|Lobby|Jobs")
+	TArray<FScrubbyJobDefinition> GetAvailableJobs() const;
+
+	/** Resolves the currently selected FScrubbyJobDefinition from JobCatalog. Returns true if matched. */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|Lobby|Jobs")
+	bool GetSelectedJobDefinition(FScrubbyJobDefinition& OutJob) const;
+
+	/** Returns a friendly display title for the currently selected job (falls back to clean map name). */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|Lobby|Jobs")
+	FText GetSelectedJobDisplayName() const;
+
 	/** Returns the replicated ShopCatalog DataAsset configured for this lobby. */
 	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|Shop")
 	UScrubbyShopCatalogDataAsset* GetShopCatalog() const { return ShopCatalog; }
@@ -184,17 +226,25 @@ protected:
 	UPROPERTY(ReplicatedUsing = OnRep_MatchStarting, BlueprintReadOnly, Category = "ScrubbyBoo|Lobby")
 	bool bMatchStarting = false;
 
-	/** Job Board (#02) selected level map package path. */
+	/** Job Board (#02) selected level map package path (empty uses LobbyGameMode's default map). */
 	UPROPERTY(ReplicatedUsing = OnRep_JobSelection, BlueprintReadOnly, Category = "ScrubbyBoo|Lobby")
-	FString SelectedMapPath = TEXT("/Game/ScrubbyBoo/Maps/Lvl_Main");
+	FString SelectedMapPath;
 
-	/** Job Board (#02) selected mission difficulty. */
+	/** Job Board (#02) selected JobId when chosen from JobCatalog. */
+	UPROPERTY(ReplicatedUsing = OnRep_JobSelection, BlueprintReadOnly, Category = "ScrubbyBoo|Lobby|Jobs")
+	FName SelectedJobId = NAME_None;
+
+	/** Job Board (#02) selected mission difficulty (host-chosen, defaults to Easy). */
 	UPROPERTY(ReplicatedUsing = OnRep_JobSelection, BlueprintReadOnly, Category = "ScrubbyBoo|Lobby")
-	EScrubbyMissionDifficulty SelectedDifficulty = EScrubbyMissionDifficulty::Normal;
+	EScrubbyMissionDifficulty SelectedDifficulty = EScrubbyMissionDifficulty::Easy;
 
 	/** Job Board (#02) deterministic match seed (0 = random). */
 	UPROPERTY(ReplicatedUsing = OnRep_JobSelection, BlueprintReadOnly, Category = "ScrubbyBoo|Lobby")
 	int32 SelectedMatchSeed = 0;
+
+	/** Job Catalog DataAsset replicated to clients for the Job Board (#02). */
+	UPROPERTY(EditDefaultsOnly, ReplicatedUsing = OnRep_JobCatalog, BlueprintReadOnly, Category = "ScrubbyBoo|Lobby|Jobs")
+	TObjectPtr<UScrubbyJobCatalogDataAsset> JobCatalog;
 
 	/** Shop Catalog DataAsset replicated to clients for Lobby Shop & Loadout UI. */
 	UPROPERTY(EditDefaultsOnly, Replicated, BlueprintReadOnly, Category = "ScrubbyBoo|Shop")
@@ -224,6 +274,9 @@ protected:
 
 	UFUNCTION()
 	void OnRep_JobSelection();
+
+	UFUNCTION()
+	void OnRep_JobCatalog();
 
 	UFUNCTION()
 	void OnRep_MissionLoadout();

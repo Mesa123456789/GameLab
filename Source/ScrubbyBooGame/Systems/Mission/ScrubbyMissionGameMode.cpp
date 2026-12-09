@@ -2,6 +2,7 @@
 
 #include "Systems/Mission/ScrubbyMissionGameMode.h"
 
+#include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/Controller.h"
@@ -16,6 +17,7 @@
 #include "Systems/Mission/ScrubbyMissionPlayerState.h"
 #include "Systems/Player/ScrubbyDurabilityComponent.h"
 #include "Systems/Progression/ScrubbyLoadoutItemTagComponent.h"
+#include "Systems/Progression/ScrubbyProgressionSubsystem.h"
 
 AScrubbyMissionGameMode::AScrubbyMissionGameMode()
 {
@@ -29,6 +31,28 @@ void AScrubbyMissionGameMode::BeginPlay()
 	Super::BeginPlay();
 
 	MissionStartServerTime = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+
+	if (const UGameInstance* GI = GetGameInstance())
+	{
+		if (UScrubbyProgressionSubsystem* ProgSub = GI->GetSubsystem<UScrubbyProgressionSubsystem>())
+		{
+			const FScrubbyPendingJobTransit PendingJob = ProgSub->GetPendingMissionJob();
+			if (PendingJob.bHasPendingJob)
+			{
+				ActiveJobId = PendingJob.JobId;
+				ActiveJobDisplayName = PendingJob.DisplayName;
+				ActiveJobRewardMultiplier = FMath::Max(0.1f, PendingJob.RewardMultiplier);
+				MissionDifficulty = PendingJob.Difficulty;
+				if (PendingJob.MatchSeed != 0)
+				{
+					MatchSeed = PendingJob.MatchSeed;
+				}
+
+				ProgSub->ServerClearPendingMissionJob();
+			}
+		}
+	}
+
 	if (MatchSeed == 0)
 	{
 		MatchSeed = FMath::Rand();
@@ -274,7 +298,9 @@ void AScrubbyMissionGameMode::EndMission(bool bSuccess, EScrubbyMissionEndReason
 		}
 	}
 
-	Summary.BaseCoinReward = bSuccess ? BaseWinCoins : 0;
+	Summary.BaseCoinReward = bSuccess
+		? FMath::Max(0, FMath::RoundToInt(static_cast<float>(BaseWinCoins) * ActiveJobRewardMultiplier))
+		: 0;
 	Summary.BonusCoinReward = bSuccess ? ComputeBonusCoins(Summary.TotalFalls, TotalPlayers) : 0;
 
 	const int32 TotalPerPlayer = Summary.BaseCoinReward + Summary.BonusCoinReward;

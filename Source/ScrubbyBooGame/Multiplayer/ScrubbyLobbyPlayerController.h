@@ -59,6 +59,18 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "ScrubbyBoo|Lobby")
 	void RequestSetJobSelection(const FString& MapPath, EScrubbyMissionDifficulty Difficulty, int32 Seed = 0);
 
+	/** Host-only UI call to select a Job Board contract, Difficulty, and Seed together. */
+	UFUNCTION(BlueprintCallable, Category = "ScrubbyBoo|Lobby|Jobs")
+	void RequestSelectJobById(FName JobId, EScrubbyMissionDifficulty Difficulty = EScrubbyMissionDifficulty::Easy, int32 Seed = 0);
+
+	/** Host-only UI call to select only the mission Level/Job from JobCatalog (preserves current Difficulty). */
+	UFUNCTION(BlueprintCallable, Category = "ScrubbyBoo|Lobby|Jobs")
+	void RequestSelectJob(FName JobId);
+
+	/** Host-only UI call to change only the mission Difficulty (preserves currently selected Level/Job). */
+	UFUNCTION(BlueprintCallable, Category = "ScrubbyBoo|Lobby|Jobs")
+	void RequestSetDifficulty(EScrubbyMissionDifficulty Difficulty);
+
 	/** Host-only UI call to kick TargetPlayer from the lobby. */
 	UFUNCTION(BlueprintCallable, Category = "ScrubbyBoo|Lobby")
 	void RequestKickPlayer(APlayerState* TargetPlayer);
@@ -96,6 +108,15 @@ protected:
 
 	UFUNCTION(Server, Reliable)
 	void Server_SetJobSelection(const FString& MapPath, EScrubbyMissionDifficulty Difficulty, int32 Seed);
+
+	UFUNCTION(Server, Reliable)
+	void Server_SelectJobById(FName JobId, EScrubbyMissionDifficulty Difficulty, int32 Seed);
+
+	UFUNCTION(Server, Reliable)
+	void Server_SelectJob(FName JobId);
+
+	UFUNCTION(Server, Reliable)
+	void Server_SetDifficulty(EScrubbyMissionDifficulty Difficulty);
 
 	UFUNCTION(Server, Reliable)
 	void Server_KickPlayer(APlayerState* TargetPlayer);

@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "Multiplayer/ScrubbyLobbyGameState.h"
+#include "Misc/PackageName.h"
 #include "Multiplayer/ScrubbyLobbyPlayerState.h"
 #include "Net/UnrealNetwork.h"
 #include "Systems/Progression/ScrubbyShopCatalogDataAsset.h"
@@ -58,10 +59,149 @@ void AScrubbyLobbyGameState::ServerSetJobSelection(const FString& InMapPath, ESc
 	if (!CleanPath.IsEmpty())
 	{
 		SelectedMapPath = CleanPath;
+		if (JobCatalog)
+		{
+			FScrubbyJobDefinition MatchedJob;
+			if (JobCatalog->FindJobByMapPath(CleanPath, MatchedJob))
+			{
+				SelectedJobId = MatchedJob.JobId;
+				SelectedMapPath = MatchedJob.GetMapPackagePath();
+			}
+			else
+			{
+				SelectedJobId = NAME_None;
+			}
+		}
 	}
 	SelectedDifficulty = InDifficulty;
 	SelectedMatchSeed = InSeed;
 	OnRep_JobSelection();
+}
+
+void AScrubbyLobbyGameState::ServerSetJobCatalog(UScrubbyJobCatalogDataAsset* InCatalog)
+{
+	if (!HasAuthority())
+	{
+		return;
+	}
+
+	JobCatalog = InCatalog;
+	OnRep_JobCatalog();
+
+	if (JobCatalog && SelectedJobId.IsNone() && SelectedMapPath.IsEmpty())
+	{
+		FScrubbyJobDefinition DefaultJob;
+		if (JobCatalog->GetDefaultJob(DefaultJob))
+		{
+			SelectedJobId = DefaultJob.JobId;
+			SelectedMapPath = DefaultJob.GetMapPackagePath();
+			OnRep_JobSelection();
+		}
+	}
+}
+
+bool AScrubbyLobbyGameState::ServerSelectJobById(FName JobId, EScrubbyMissionDifficulty InDifficulty, int32 InSeed)
+{
+	if (!HasAuthority() || !JobCatalog)
+	{
+		return false;
+	}
+
+	FScrubbyJobDefinition FoundJob;
+	if (!JobCatalog->FindJobById(JobId, FoundJob))
+	{
+		return false;
+	}
+
+	const FString ResolvedMap = FoundJob.GetMapPackagePath();
+	if (ResolvedMap.IsEmpty())
+	{
+		return false;
+	}
+
+	SelectedJobId = FoundJob.JobId;
+	SelectedMapPath = ResolvedMap;
+	SelectedDifficulty = InDifficulty;
+	SelectedMatchSeed = InSeed;
+	OnRep_JobSelection();
+	return true;
+}
+
+bool AScrubbyLobbyGameState::ServerSelectJob(FName JobId)
+{
+	if (!HasAuthority() || !JobCatalog)
+	{
+		return false;
+	}
+
+	FScrubbyJobDefinition FoundJob;
+	if (!JobCatalog->FindJobById(JobId, FoundJob))
+	{
+		return false;
+	}
+
+	const FString ResolvedMap = FoundJob.GetMapPackagePath();
+	if (ResolvedMap.IsEmpty())
+	{
+		return false;
+	}
+
+	SelectedJobId = FoundJob.JobId;
+	SelectedMapPath = ResolvedMap;
+	OnRep_JobSelection();
+	return true;
+}
+
+void AScrubbyLobbyGameState::ServerSetDifficulty(EScrubbyMissionDifficulty InDifficulty)
+{
+	if (!HasAuthority() || SelectedDifficulty == InDifficulty)
+	{
+		return;
+	}
+
+	SelectedDifficulty = InDifficulty;
+	OnRep_JobSelection();
+}
+
+TArray<FScrubbyJobDefinition> AScrubbyLobbyGameState::GetAvailableJobs() const
+{
+	return JobCatalog ? JobCatalog->GetAvailableJobs() : TArray<FScrubbyJobDefinition>();
+}
+
+bool AScrubbyLobbyGameState::GetSelectedJobDefinition(FScrubbyJobDefinition& OutJob) const
+{
+	if (!JobCatalog)
+	{
+		return false;
+	}
+
+	if (!SelectedJobId.IsNone() && JobCatalog->FindJobById(SelectedJobId, OutJob))
+	{
+		return true;
+	}
+
+	if (!SelectedMapPath.IsEmpty() && JobCatalog->FindJobByMapPath(SelectedMapPath, OutJob))
+	{
+		return true;
+	}
+
+	return false;
+}
+
+FText AScrubbyLobbyGameState::GetSelectedJobDisplayName() const
+{
+	FScrubbyJobDefinition Job;
+	if (GetSelectedJobDefinition(Job) && !Job.DisplayName.IsEmpty())
+	{
+		return Job.DisplayName;
+	}
+
+	if (!SelectedMapPath.IsEmpty())
+	{
+		return FText::FromString(FPackageName::GetShortName(SelectedMapPath));
+	}
+
+	return FText::FromString(TEXT("Default Mission"));
 }
 
 void AScrubbyLobbyGameState::ServerSetShopCatalog(UScrubbyShopCatalogDataAsset* InCatalog)
@@ -315,6 +455,11 @@ void AScrubbyLobbyGameState::OnRep_JobSelection()
 	OnJobSelectionChanged.Broadcast(SelectedMapPath, SelectedDifficulty, SelectedMatchSeed);
 }
 
+void AScrubbyLobbyGameState::OnRep_JobCatalog()
+{
+	OnJobCatalogChanged.Broadcast(JobCatalog);
+}
+
 void AScrubbyLobbyGameState::OnRep_MissionLoadout()
 {
 	OnMissionLoadoutChanged.Broadcast(MissionLoadout);
@@ -346,8 +491,10 @@ void AScrubbyLobbyGameState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty
 	DOREPLIFETIME(AScrubbyLobbyGameState, bAllowSoloHostStart);
 	DOREPLIFETIME(AScrubbyLobbyGameState, bMatchStarting);
 	DOREPLIFETIME(AScrubbyLobbyGameState, SelectedMapPath);
+	DOREPLIFETIME(AScrubbyLobbyGameState, SelectedJobId);
 	DOREPLIFETIME(AScrubbyLobbyGameState, SelectedDifficulty);
 	DOREPLIFETIME(AScrubbyLobbyGameState, SelectedMatchSeed);
+	DOREPLIFETIME(AScrubbyLobbyGameState, JobCatalog);
 	DOREPLIFETIME(AScrubbyLobbyGameState, ShopCatalog);
 	DOREPLIFETIME(AScrubbyLobbyGameState, MissionLoadout);
 	DOREPLIFETIME(AScrubbyLobbyGameState, bIsStartCountdownActive);
