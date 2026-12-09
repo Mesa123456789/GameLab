@@ -178,6 +178,30 @@ void AScrubbyLobbyPlayerController::RequestSetJobSelection(const FString& MapPat
 	}
 }
 
+void AScrubbyLobbyPlayerController::RequestSelectJobById(FName JobId, EScrubbyMissionDifficulty Difficulty, int32 Seed)
+{
+	if (IsLocalController() && !JobId.IsNone())
+	{
+		Server_SelectJobById(JobId, Difficulty, Seed);
+	}
+}
+
+void AScrubbyLobbyPlayerController::RequestSelectJob(FName JobId)
+{
+	if (IsLocalController() && !JobId.IsNone())
+	{
+		Server_SelectJob(JobId);
+	}
+}
+
+void AScrubbyLobbyPlayerController::RequestSetDifficulty(EScrubbyMissionDifficulty Difficulty)
+{
+	if (IsLocalController())
+	{
+		Server_SetDifficulty(Difficulty);
+	}
+}
+
 void AScrubbyLobbyPlayerController::RequestKickPlayer(APlayerState* TargetPlayer)
 {
 	if (IsLocalController() && IsValid(TargetPlayer))
@@ -260,6 +284,51 @@ void AScrubbyLobbyPlayerController::Server_SetJobSelection_Implementation(const 
 	if (AScrubbyLobbyGameState* LobbyGS = GetWorld() ? GetWorld()->GetGameState<AScrubbyLobbyGameState>() : nullptr)
 	{
 		LobbyGS->ServerSetJobSelection(MapPath, Difficulty, Seed);
+	}
+}
+
+void AScrubbyLobbyPlayerController::Server_SelectJobById_Implementation(FName JobId, EScrubbyMissionDifficulty Difficulty, int32 Seed)
+{
+	const AScrubbyLobbyPlayerState* LobbyPS = GetPlayerState<AScrubbyLobbyPlayerState>();
+	const bool bIsHost = (LobbyPS && LobbyPS->IsLobbyHost()) || IsLocalController();
+	if (!bIsHost)
+	{
+		return;
+	}
+
+	if (AScrubbyLobbyGameState* LobbyGS = GetWorld() ? GetWorld()->GetGameState<AScrubbyLobbyGameState>() : nullptr)
+	{
+		LobbyGS->ServerSelectJobById(JobId, Difficulty, Seed);
+	}
+}
+
+void AScrubbyLobbyPlayerController::Server_SelectJob_Implementation(FName JobId)
+{
+	const AScrubbyLobbyPlayerState* LobbyPS = GetPlayerState<AScrubbyLobbyPlayerState>();
+	const bool bIsHost = (LobbyPS && LobbyPS->IsLobbyHost()) || IsLocalController();
+	if (!bIsHost)
+	{
+		return;
+	}
+
+	if (AScrubbyLobbyGameState* LobbyGS = GetWorld() ? GetWorld()->GetGameState<AScrubbyLobbyGameState>() : nullptr)
+	{
+		LobbyGS->ServerSelectJob(JobId);
+	}
+}
+
+void AScrubbyLobbyPlayerController::Server_SetDifficulty_Implementation(EScrubbyMissionDifficulty Difficulty)
+{
+	const AScrubbyLobbyPlayerState* LobbyPS = GetPlayerState<AScrubbyLobbyPlayerState>();
+	const bool bIsHost = (LobbyPS && LobbyPS->IsLobbyHost()) || IsLocalController();
+	if (!bIsHost)
+	{
+		return;
+	}
+
+	if (AScrubbyLobbyGameState* LobbyGS = GetWorld() ? GetWorld()->GetGameState<AScrubbyLobbyGameState>() : nullptr)
+	{
+		LobbyGS->ServerSetDifficulty(Difficulty);
 	}
 }
 
