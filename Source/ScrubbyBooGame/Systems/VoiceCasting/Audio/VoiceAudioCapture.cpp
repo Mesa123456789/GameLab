@@ -2,22 +2,27 @@
 
 #include "Systems/VoiceCasting/Audio/VoiceAudioCapture.h"
 
+#include "HAL/PlatformMisc.h"
+#include "Misc/ScopeLock.h"
+
 FVoiceAudioCapture::FVoiceAudioCapture()
 	: RingBuffer(FVoiceRingBuffer::DefaultCapacity)
+	, AliveFlag(MakeShared<std::atomic<bool>, ESPMode::ThreadSafe>(true))
 {
 }
 
 FVoiceAudioCapture::~FVoiceAudioCapture()
 {
-	StopCapture();
+	Shutdown();
 }
 
 bool FVoiceAudioCapture::GetAvailableDevices(TArray<FVoiceCaptureDeviceEntry>& OutDevices)
 {
 	OutDevices.Reset();
 
+	Audio::FAudioCapture EnumCapture;
 	TArray<Audio::FCaptureDeviceInfo> RawDevices;
-	const int32 Result = AudioCapture.GetCaptureDevicesAvailable(RawDevices);
+	const int32 Result = EnumCapture.GetCaptureDevicesAvailable(RawDevices);
 	if (Result <= 0 && RawDevices.Num() == 0)
 	{
 		return false;
@@ -38,21 +43,94 @@ bool FVoiceAudioCapture::GetAvailableDevices(TArray<FVoiceCaptureDeviceEntry>& O
 	return OutDevices.Num() > 0;
 }
 
-bool FVoiceAudioCapture::StartCapture(int32 DeviceIndex)
+void FVoiceAudioCapture::EnsureStreamOpenAsync(int32 DeviceIndex, bool bForceReopen)
 {
-	if (IsCapturing())
+	if (!AliveFlag.IsValid() || !AliveFlag->load(std::memory_order_acquire))
 	{
-		StopCapture();
+		return;
 	}
 
+	if (!bForceReopen)
+	{
+		const bool bAlreadyOpenSameDevice = bIsCapturing.load(std::memory_order_acquire)
+			&& OpenDeviceIndex.load(std::memory_order_acquire) == DeviceIndex;
+		const bool bAlreadyOpeningSameDevice = bStreamOpening.load(std::memory_order_acquire)
+			&& DesiredDeviceIndex.load(std::memory_order_acquire) == DeviceIndex;
+		if (bAlreadyOpenSameDevice || bAlreadyOpeningSameDevice)
+		{
+			return;
+		}
+	}
+
+	DesiredDeviceIndex.store(DeviceIndex, std::memory_order_release);
+	const uint64 Gen = DesiredGeneration.fetch_add(1, std::memory_order_acq_rel) + 1;
+	bStreamOpening.store(true, std::memory_order_release);
+
+	TSharedPtr<std::atomic<bool>, ESPMode::ThreadSafe> WeakAlive = AliveFlag;
+	StreamPipe.Launch(UE_SOURCE_LOCATION, [this, WeakAlive, DeviceIndex, Gen]()
+	{
+		if (!WeakAlive->load(std::memory_order_acquire) || Gen != DesiredGeneration.load(std::memory_order_acquire))
+		{
+			return;
+		}
+
+#if PLATFORM_WINDOWS
+		const bool bCoInitialized = FWindowsPlatformMisc::CoInitialize(ECOMModel::Multithreaded);
+#endif
+
+		CloseStreamInternal();
+		if (WeakAlive->load(std::memory_order_acquire) && Gen == DesiredGeneration.load(std::memory_order_acquire))
+		{
+			OpenStreamInternal(DeviceIndex);
+		}
+
+#if PLATFORM_WINDOWS
+		if (bCoInitialized)
+		{
+			FWindowsPlatformMisc::CoUninitialize();
+		}
+#endif
+
+		if (Gen == DesiredGeneration.load(std::memory_order_acquire))
+		{
+			bStreamOpening.store(false, std::memory_order_release);
+		}
+	});
+}
+
+void FVoiceAudioCapture::SwitchDeviceAsync(int32 DeviceIndex)
+{
+	EnsureStreamOpenAsync(DeviceIndex, true);
+}
+
+void FVoiceAudioCapture::Shutdown()
+{
+	if (!AliveFlag.IsValid() || !AliveFlag->exchange(false, std::memory_order_acq_rel))
+	{
+		return;
+	}
+
+	bAcceptAudio.store(false, std::memory_order_release);
+	DesiredGeneration.fetch_add(1, std::memory_order_acq_rel);
+	StreamPipe.WaitUntilEmpty();
+	bStreamOpening.store(false, std::memory_order_release);
+
+	CloseStreamInternal();
+}
+
+bool FVoiceAudioCapture::OpenStreamInternal(int32 DeviceIndex)
+{
+	FString ResolvedName;
+	int32 ResolvedSampleRate = 48000;
 	bool bResolvedName = false;
+
 	if (DeviceIndex >= 0)
 	{
 		TArray<FVoiceCaptureDeviceEntry> Devices;
 		if (GetAvailableDevices(Devices) && Devices.IsValidIndex(DeviceIndex))
 		{
-			ActiveDeviceName = Devices[DeviceIndex].DeviceName;
-			DeviceSampleRate = Devices[DeviceIndex].PreferredSampleRate > 0 ? Devices[DeviceIndex].PreferredSampleRate : 48000;
+			ResolvedName = Devices[DeviceIndex].DeviceName;
+			ResolvedSampleRate = Devices[DeviceIndex].PreferredSampleRate > 0 ? Devices[DeviceIndex].PreferredSampleRate : 48000;
 			bResolvedName = true;
 		}
 	}
@@ -62,18 +140,25 @@ bool FVoiceAudioCapture::StartCapture(int32 DeviceIndex)
 		Audio::FCaptureDeviceInfo DeviceInfo;
 		if (AudioCapture.GetCaptureDeviceInfo(DeviceInfo, DeviceIndex))
 		{
-			ActiveDeviceName = DeviceInfo.DeviceName;
-			DeviceSampleRate = DeviceInfo.PreferredSampleRate > 0 ? DeviceInfo.PreferredSampleRate : 48000;
+			ResolvedName = DeviceInfo.DeviceName;
+			ResolvedSampleRate = DeviceInfo.PreferredSampleRate > 0 ? DeviceInfo.PreferredSampleRate : 48000;
 		}
 		else
 		{
-			ActiveDeviceName = TEXT("Default Input Device");
-			DeviceSampleRate = 48000;
+			ResolvedName = TEXT("Default Input Device");
+			ResolvedSampleRate = 48000;
 		}
 	}
 
+	{
+		FScopeLock Lock(&MetadataMutex);
+		ActiveDeviceName = ResolvedName;
+	}
+	DeviceSampleRate.store(ResolvedSampleRate, std::memory_order_release);
+
 	Resampler.Reset(ScrubbyVoiceConstants::WhisperSampleRateHz);
 	RingBuffer.ClearConsumer();
+	bResetResamplerRequested.store(false, std::memory_order_release);
 	CurrentMicDb.store(-96.0f, std::memory_order_relaxed);
 
 	Audio::FAudioCaptureDeviceParams Params;
@@ -94,35 +179,43 @@ bool FVoiceAudioCapture::StartCapture(int32 DeviceIndex)
 
 	if (!bOpened)
 	{
-		UE_LOG(LogScrubbyVoiceCasting, Error, TEXT("Failed to open audio capture stream for device index %d (%s)."), DeviceIndex, *ActiveDeviceName);
+		OpenDeviceIndex.store(MIN_int32, std::memory_order_release);
+		bIsCapturing.store(false, std::memory_order_release);
+		UE_LOG(LogScrubbyVoiceCasting, Error, TEXT("Failed to open audio capture stream for device index %d (%s)."), DeviceIndex, *ResolvedName);
 		return false;
 	}
 
 	if (AudioCapture.GetSampleRate() > 0)
 	{
-		DeviceSampleRate = AudioCapture.GetSampleRate();
+		ResolvedSampleRate = AudioCapture.GetSampleRate();
+		DeviceSampleRate.store(ResolvedSampleRate, std::memory_order_release);
 	}
 
 	if (!AudioCapture.StartStream())
 	{
-		UE_LOG(LogScrubbyVoiceCasting, Error, TEXT("Failed to start audio capture stream (%s)."), *ActiveDeviceName);
+		UE_LOG(LogScrubbyVoiceCasting, Error, TEXT("Failed to start audio capture stream (%s)."), *ResolvedName);
 		AudioCapture.CloseStream();
+		OpenDeviceIndex.store(MIN_int32, std::memory_order_release);
+		bIsCapturing.store(false, std::memory_order_release);
 		return false;
 	}
 
+	OpenDeviceIndex.store(DeviceIndex, std::memory_order_release);
 	bIsCapturing.store(true, std::memory_order_release);
-	UE_LOG(LogScrubbyVoiceCasting, Log, TEXT("Started mic capture: '%s' @ %d Hz -> 16000 Hz mono."), *ActiveDeviceName, DeviceSampleRate);
+	UE_LOG(LogScrubbyVoiceCasting, Log, TEXT("Started warm mic capture: '%s' @ %d Hz -> 16000 Hz mono."), *ResolvedName, ResolvedSampleRate);
 	return true;
 }
 
-void FVoiceAudioCapture::StopCapture()
+void FVoiceAudioCapture::CloseStreamInternal()
 {
 	if (!bIsCapturing.load(std::memory_order_acquire) && !AudioCapture.IsStreamOpen())
 	{
+		OpenDeviceIndex.store(MIN_int32, std::memory_order_release);
 		return;
 	}
 
 	bIsCapturing.store(false, std::memory_order_release);
+	OpenDeviceIndex.store(MIN_int32, std::memory_order_release);
 
 	if (AudioCapture.IsCapturing())
 	{
@@ -158,12 +251,19 @@ int32 FVoiceAudioCapture::DrainSamples16k(TArray<float>& OutSamples)
 void FVoiceAudioCapture::ClearBufferedSamples()
 {
 	RingBuffer.ClearConsumer();
+	bResetResamplerRequested.store(true, std::memory_order_release);
 }
 
 float FVoiceAudioCapture::GetCurrentNormalizedLevel() const
 {
 	const float Db = CurrentMicDb.load(std::memory_order_relaxed);
 	return FMath::GetMappedRangeValueClamped(FVector2f(-65.0f, -6.0f), FVector2f(0.0f, 1.0f), Db);
+}
+
+FString FVoiceAudioCapture::GetActiveDeviceName() const
+{
+	FScopeLock Lock(&MetadataMutex);
+	return ActiveDeviceName;
 }
 
 void FVoiceAudioCapture::OnAudioCaptureCallback(
@@ -185,11 +285,16 @@ void FVoiceAudioCapture::OnAudioCaptureCallback(
 		return;
 	}
 
+	if (bResetResamplerRequested.exchange(false, std::memory_order_acq_rel))
+	{
+		Resampler.Reset(ScrubbyVoiceConstants::WhisperSampleRateHz);
+	}
+
 	// Fixed stack scratch buffer avoids any heap allocation on the OS audio callback thread.
 	constexpr int32 StackScratchCapacity = 4096;
 	float Mono16kScratch[StackScratchCapacity];
 
-	const int32 EffectiveSampleRate = SampleRate > 0 ? SampleRate : DeviceSampleRate;
+	const int32 EffectiveSampleRate = SampleRate > 0 ? SampleRate : DeviceSampleRate.load(std::memory_order_relaxed);
 	int32 FrameOffset = 0;
 	double SumSq = 0.0;
 	int32 TotalMonoSamples = 0;

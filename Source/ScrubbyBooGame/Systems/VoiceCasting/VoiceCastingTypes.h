@@ -140,9 +140,9 @@ struct SCRUBBYBOOGAME_API FVoiceVADConfig
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ScrubbyBoo|VoiceCasting", meta = (ClampMin = "0.0", ClampMax = "600.0"))
 	float PreRollMs = 240.0f;
 
-	/** Maximum single-chant utterance buffer duration in seconds. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ScrubbyBoo|VoiceCasting", meta = (ClampMin = "2.0", ClampMax = "20.0"))
-	float MaxUtteranceSeconds = 10.0f;
+	/** Maximum single-chant utterance buffer duration in seconds (supports long Archer-style chants). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ScrubbyBoo|VoiceCasting", meta = (ClampMin = "2.0", ClampMax = "45.0"))
+	float MaxUtteranceSeconds = 25.0f;
 };
 
 /** Parameters configuring a single recognition session (explicit language + prompt hint). */
@@ -169,11 +169,11 @@ struct SCRUBBYBOOGAME_API FVoiceSessionParams
 
 	/** Maximum sliding window length in seconds dispatched per partial inference pass. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ScrubbyBoo|VoiceCasting", meta = (ClampMin = "1.5", ClampMax = "12.0"))
-	float SlidingWindowSeconds = 6.0f;
+	float SlidingWindowSeconds = 2.5f;
 
 	/** Interval in seconds between sliding-window inference dispatches while speaking. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ScrubbyBoo|VoiceCasting", meta = (ClampMin = "0.1", ClampMax = "1.5"))
-	float InferenceStepSeconds = 0.275f;
+	float InferenceStepSeconds = 0.12f;
 };
 
 /** Transcript packet emitted back to the Game Thread after an inference pass. */
@@ -460,14 +460,25 @@ enum class EVoiceChantPhase : uint8
 	Cooldown UMETA(DisplayName = "Cooldown")
 };
 
+/** High-level voice feedback cues for UMG prompts (GDD §07 / §16). */
+UENUM(BlueprintType)
+enum class EVoiceChantFeedbackReason : uint8
+{
+	None               UMETA(DisplayName = "None"),
+	Detected           UMETA(DisplayName = "Phrase Detected"),
+	Casting            UMETA(DisplayName = "Casting"),
+	Hoarse             UMETA(DisplayName = "Hoarse (Cannot Repeat Yet)"),
+	TooLateToInterrupt UMETA(DisplayName = "Detected Too Late To Interrupt")
+};
+
 /** Default or custom language incantation preset with optional phonetic reading (e.g. Japanese Kana). */
 USTRUCT(BlueprintType)
 struct SCRUBBYBOOGAME_API FVoiceIncantationPreset
 {
 	GENERATED_BODY()
 
-	/** Display text of the incantation shown in UI and spoken by the player. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ScrubbyBoo|VoiceCasting")
+	/** Display text of the incantation shown in UI and spoken by the player (newlines separate teleprompter lines). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ScrubbyBoo|VoiceCasting", meta = (MultiLine = true))
 	FString DisplayText;
 
 	/** Optional phonetic reading (e.g. Hiragana for Kanji spells) matched in parallel with DisplayText. */
@@ -485,8 +496,8 @@ struct SCRUBBYBOOGAME_API FVoiceCustomIncantationEntry
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ScrubbyBoo|VoiceCasting")
 	FName SpellId = NAME_None;
 
-	/** Custom incantation written by the player (capped at 128 characters on server). */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ScrubbyBoo|VoiceCasting")
+	/** Custom incantation written by the player (newlines split lines; capped at 512 chars on server). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ScrubbyBoo|VoiceCasting", meta = (MultiLine = true))
 	FString CustomText;
 
 	/** Optional phonetic reading hint (e.g. Hiragana for custom Japanese Kanji). */
@@ -594,4 +605,16 @@ struct SCRUBBYBOOGAME_API FVoiceSpellCastContext
 	/** How the spell was cast (Voice, No-Mic Hold, or No-Mic Typed). */
 	UPROPERTY(BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting")
 	EVoiceCastInputMode CastInputMode = EVoiceCastInputMode::Voice;
+
+	/** Estimated syllable count of the spoken incantation. */
+	UPROPERTY(BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting")
+	int32 SyllableCount = 0;
+
+	/** Number of lines completed cleanly (within MaxMistakesPerLine and MinSyllablesPerLine). */
+	UPROPERTY(BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting")
+	int32 CleanLinesCompleted = 0;
+
+	/** Spell power/range multiplier computed from CleanLinesCompleted (1.0 + CleanLines * Step). */
+	UPROPERTY(BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting")
+	float LinePowerMultiplier = 1.0f;
 };

@@ -246,7 +246,7 @@ EVoiceScriptKind FVoiceTextNormalizer::DetectDominantScript(const FString& Text,
 
 bool FVoiceTextNormalizer::IsZeroWidthOrControl(TCHAR Ch)
 {
-	return Ch == 0x200B || Ch == 0x200C || Ch == 0x200D || Ch == 0xFEFF || Ch < 0x0020;
+	return Ch == 0x200B || Ch == 0x200C || Ch == 0x200D || Ch == 0xFEFF || (Ch < 0x0020 && !FChar::IsWhitespace(Ch));
 }
 
 bool FVoiceTextNormalizer::IsStrippablePunctuation(TCHAR Ch)
@@ -369,6 +369,15 @@ FString FVoiceTextNormalizer::NormalizeString(const FString& Input, const FStrin
 
 		if (IsStrippablePunctuation(Ch))
 		{
+			// Turn word-separating dashes/sentence punctuation into spaces so "existence—his" / "existence.His" split cleanly.
+			const bool bWordSeparatorPunct = (Ch == TEXT('-') || Ch == 0x2013 || Ch == 0x2014
+				|| Ch == TEXT('/') || Ch == TEXT('.') || Ch == TEXT(',') || Ch == TEXT(';')
+				|| Ch == TEXT(':') || Ch == TEXT('!') || Ch == TEXT('?'));
+			if (bWordSeparatorPunct && !bPrevWasSpace && !Out.IsEmpty())
+			{
+				Out.AppendChar(TEXT(' '));
+				bPrevWasSpace = true;
+			}
 			continue;
 		}
 

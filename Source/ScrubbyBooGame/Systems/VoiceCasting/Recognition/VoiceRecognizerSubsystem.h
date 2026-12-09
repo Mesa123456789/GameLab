@@ -19,6 +19,7 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnVoiceBackendStatusChanged, EVoic
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnVoiceVADStateChanged, EVoiceVADState, NewState);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnVoiceInputDeviceChanged, int32, DeviceIndex, const FString&, DeviceName);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnVoiceStreamerSafeModeChanged, bool, bEnabled);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnVoicePreferredLanguageChanged, FName, NewLanguageCode);
 
 /**
  * Persistent GameInstance-scoped speech recognition service owning microphone capture,
@@ -65,6 +66,10 @@ public:
 	UPROPERTY(BlueprintAssignable, Category = "ScrubbyBoo|VoiceCasting")
 	FOnVoiceStreamerSafeModeChanged OnStreamerSafeModeChanged;
 
+	/** Fires on the Game Thread whenever the player's persisted default chant language changes ("en", "th", "ja"). */
+	UPROPERTY(BlueprintAssignable, Category = "ScrubbyBoo|VoiceCasting")
+	FOnVoicePreferredLanguageChanged OnPreferredLanguageChanged;
+
 	/** Initializes or reloads the local Whisper backend asynchronously (e.g. "small-q5_1" or full path). */
 	UFUNCTION(BlueprintCallable, Category = "ScrubbyBoo|VoiceCasting")
 	void InitializeBackend(const FString& ModelFileNameOrPath = TEXT("ggml-small-q5_1.bin"));
@@ -80,6 +85,26 @@ public:
 	/** Returns true if the loaded Whisper bridge DLL supports Vulkan GPU acceleration. */
 	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|VoiceCasting")
 	bool IsGpuAccelerationAvailable() const;
+
+	/** Scans Content/ScrubbyBoo/VoiceCasting/Models/ and returns available .bin model filenames for a Settings dropdown. */
+	UFUNCTION(BlueprintCallable, Category = "ScrubbyBoo|VoiceCasting")
+	TArray<FString> GetAvailableVoiceModels() const;
+
+	/** Selects a specific Whisper model filename (e.g. "ggml-base-q5_1.bin", or empty to follow PerformanceTier), persists to INI, and reloads. */
+	UFUNCTION(BlueprintCallable, Category = "ScrubbyBoo|VoiceCasting")
+	void SetSelectedVoiceModel(const FString& ModelFileName);
+
+	/** Returns the active or overridden Whisper model filename (e.g. "ggml-base-q5_1.bin"). */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|VoiceCasting")
+	FString GetSelectedVoiceModel() const;
+
+	/** Enables or disables Vulkan GPU acceleration override, persists to INI, and reloads backend (falls back to CPU if unsupported). */
+	UFUNCTION(BlueprintCallable, Category = "ScrubbyBoo|VoiceCasting")
+	void SetUseGpuAcceleration(bool bEnable);
+
+	/** Returns true if GPU acceleration is currently enabled and supported by the loaded bridge DLL. */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|VoiceCasting")
+	bool GetUseGpuAcceleration() const;
 
 	/** Enables or disables Streamer / Safe Subtitle Mode (hides teammates' custom incantations in UI, persisted to GameUserSettings.ini). */
 	UFUNCTION(BlueprintCallable, Category = "ScrubbyBoo|VoiceCasting")
@@ -196,6 +221,46 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "ScrubbyBoo|VoiceCasting")
 	void ClearSavedCustomIncantations();
 
+	/** Persists equipped skill SpellIds and active slot index across Lobby -> Match ServerTravel and restarts. */
+	UFUNCTION(BlueprintCallable, Category = "ScrubbyBoo|VoiceCasting")
+	void SaveEquippedSpells(const TArray<FName>& SpellIds, int32 ActiveSlotIndex);
+
+	/** Returns locally persisted equipped skill SpellIds (empty if never saved yet). */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|VoiceCasting")
+	const TArray<FName>& GetSavedEquippedSpells() const { return SavedEquippedSpellIds; }
+
+	/** Returns locally persisted active skill slot index. */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|VoiceCasting")
+	int32 GetSavedActiveSpellSlotIndex() const { return SavedActiveSpellSlotIndex; }
+
+	/** Returns the display labels for supported voice casting languages ("English", "ไทย (Thai)", "日本語 (Japanese)"). */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|VoiceCasting")
+	static TArray<FString> GetSupportedLanguageLabels();
+
+	/** Converts a display label or language string into its canonical ISO-639-1 code ("en", "th", "ja"). */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|VoiceCasting")
+	static FName LanguageLabelToCode(const FString& DisplayLabel);
+
+	/** Converts an ISO-639-1 language code ("en", "th", "ja") into its UI display label. */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|VoiceCasting")
+	static FString LanguageCodeToLabel(FName LanguageCode);
+
+	/** Sets the player's default voice language ("en", "th", "ja"), persists to GameUserSettings.ini, and notifies listeners. */
+	UFUNCTION(BlueprintCallable, Category = "ScrubbyBoo|VoiceCasting")
+	void SetPreferredLanguageCode(FName LanguageCode);
+
+	/** Sets the player's default voice language from a ComboBoxString display label ("English", "ไทย (Thai)", "日本語 (Japanese)"). */
+	UFUNCTION(BlueprintCallable, Category = "ScrubbyBoo|VoiceCasting")
+	void SetPreferredLanguageByLabel(const FString& DisplayLabel);
+
+	/** Returns the player's active default ISO-639-1 language code ("en", "th", or "ja"). */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|VoiceCasting")
+	FName GetPreferredLanguageCode() const { return PreferredLanguageCode; }
+
+	/** Returns the player's active default language UI display label for ComboBoxString selection. */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|VoiceCasting")
+	FString GetPreferredLanguageLabel() const;
+
 private:
 	void HandleBackendTranscript(const FVoiceTranscriptPacket& Packet);
 	void HandleBackendStatus(EVoiceBackendState NewState, const FString& StatusMessage);
@@ -218,12 +283,18 @@ private:
 	void LoadSavedPerformanceTier();
 	void SavePerformanceTier(EVoicePerformanceTier Tier);
 	void ResolveTierSettings(EVoicePerformanceTier Tier, FString& OutModelFile, bool& OutUseGpu) const;
+	void LoadSavedModelAndGpuOverrides();
+	void SaveModelAndGpuOverrides();
+	void ResolveEffectiveBackendSettings(FString& OutModelFile, bool& OutUseGpu) const;
 
 	void LoadStreamerSafeMode();
 	void SaveStreamerSafeMode();
 
 	void LoadSavedCustomIncantations();
 	void PersistCustomIncantations();
+	void LoadSavedEquippedSpells();
+	void LoadSavedPreferredLanguage();
+	void SavePreferredLanguage();
 
 	TUniquePtr<IVoiceRecognizerBackend> LocalBackend;
 	FVoiceAudioCapture AudioCapture;
@@ -242,10 +313,15 @@ private:
 	bool bStreamerSafeSubtitles = false;
 
 	EVoicePerformanceTier ActivePerformanceTier = EVoicePerformanceTier::Auto;
+	FString SavedSelectedModelOverride;
+	int32 SavedUseGpuOverride = INDEX_NONE;
 	int32 SelectedInputDeviceIndex = INDEX_NONE;
 	FString SavedInputDeviceId;
 	FString SavedInputDeviceName;
 	TArray<FVoiceCustomIncantationEntry> SavedCustomIncantations;
+	TArray<FName> SavedEquippedSpellIds;
+	int32 SavedActiveSpellSlotIndex = 0;
+	FName PreferredLanguageCode = FName(TEXT("en"));
 	int32 NextSessionId = 1;
 	int32 NextSequenceNumber = 1;
 	float InferenceStepAccumulator = 0.0f;

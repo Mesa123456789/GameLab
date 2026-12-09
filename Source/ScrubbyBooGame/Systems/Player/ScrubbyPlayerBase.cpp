@@ -6,12 +6,18 @@
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/World.h"
+#include "EngineUtils.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "Net/UnrealNetwork.h"
 #include "ScrubbyBooGame.h"
+#include "Systems/AI/ScrubbyGhostCharacter.h"
+#include "Systems/AI/ScrubbyPuppetBehaviorComponent.h"
 #include "Systems/Grab/ScrubbyGrabSyncComponent.h"
+#include "Systems/Mission/ScrubbyMissionPlayerState.h"
+#include "Systems/Player/ScrubbyDurabilityComponent.h"
 #include "Systems/Player/ScrubbyPlayerPhysicsComponent.h"
+#include "Systems/Revival/ScrubbyRevivalComponent.h"
 
 AScrubbyPlayerBase::AScrubbyPlayerBase()
 {
@@ -24,6 +30,8 @@ AScrubbyPlayerBase::AScrubbyPlayerBase()
 
 	GrabSyncComponent = CreateDefaultSubobject<UScrubbyGrabSyncComponent>(TEXT("GrabSyncComponent"));
 	PlayerPhysicsComponent = CreateDefaultSubobject<UScrubbyPlayerPhysicsComponent>(TEXT("PlayerPhysicsComponent"));
+	DurabilityComponent = CreateDefaultSubobject<UScrubbyDurabilityComponent>(TEXT("DurabilityComponent"));
+	RevivalComponent = CreateDefaultSubobject<UScrubbyRevivalComponent>(TEXT("RevivalComponent"));
 }
 
 void AScrubbyPlayerBase::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
@@ -32,6 +40,7 @@ void AScrubbyPlayerBase::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& O
 
 	DOREPLIFETIME(AScrubbyPlayerBase, bIsRagdolled);
 	DOREPLIFETIME(AScrubbyPlayerBase, ReplicatedRagdollImpulse);
+	DOREPLIFETIME(AScrubbyPlayerBase, bReplicatedRagdollSlipFeetFirst);
 }
 
 void AScrubbyPlayerBase::BeginPlay()
@@ -43,6 +52,17 @@ void AScrubbyPlayerBase::BeginPlay()
 		GrabSyncComponent->OnScrubbingChanged.AddUniqueDynamic(this, &AScrubbyPlayerBase::HandleScrubbingChanged);
 		GrabSyncComponent->OnGrabRejected.AddUniqueDynamic(this, &AScrubbyPlayerBase::HandleGrabRejected);
 		GrabSyncComponent->OnHeldItemImpact.AddUniqueDynamic(this, &AScrubbyPlayerBase::HandleHeldItemImpact);
+	}
+
+	if (DurabilityComponent)
+	{
+		DurabilityComponent->OnDurabilityChanged.AddUniqueDynamic(this, &AScrubbyPlayerBase::HandleDurabilityChanged);
+		DurabilityComponent->OnSoulDetachedChanged.AddUniqueDynamic(this, &AScrubbyPlayerBase::HandleSoulDetachedChanged);
+	}
+
+	if (RevivalComponent)
+	{
+		RevivalComponent->OnSpiritFormChanged.AddUniqueDynamic(this, &AScrubbyPlayerBase::HandleSpiritFormChanged);
 	}
 
 	Super::BeginPlay();
@@ -249,6 +269,72 @@ void AScrubbyPlayerBase::HandleHeldItemImpact(const FScrubbySwingImpactInfo& Imp
 	BP_OnHeldItemImpact(ImpactInfo);
 }
 
+void AScrubbyPlayerBase::HandleDurabilityChanged(int32 NewDurability, int32 MaxDurability, int32 Delta)
+{
+	BP_OnDurabilityChanged(NewDurability, MaxDurability, Delta);
+}
+
+void AScrubbyPlayerBase::HandleSoulDetachedChanged(bool bNewSoulDetached)
+{
+	BP_OnSoulDetachedChanged(bNewSoulDetached);
+}
+
+void AScrubbyPlayerBase::HandleSpiritFormChanged(bool bInSpiritForm)
+{
+	BP_OnSpiritFormChanged(bInSpiritForm);
+}
+
+void AScrubbyPlayerBase::SubmitPuppetSkillCheckInput()
+{
+	if (!IsLocallyControlled())
+	{
+		return;
+	}
+
+	if (HasAuthority())
+	{
+		Server_SubmitPuppetSkillCheckInput_Implementation();
+	}
+	else
+	{
+		Server_SubmitPuppetSkillCheckInput();
+	}
+}
+
+void AScrubbyPlayerBase::Server_SubmitPuppetSkillCheckInput_Implementation()
+{
+	UWorld* World = GetWorld();
+	if (!HasAuthority() || !World)
+	{
+		return;
+	}
+
+	for (TActorIterator<AScrubbyGhostCharacter> It(World); It; ++It)
+	{
+		if (const AScrubbyGhostCharacter* Ghost = *It)
+		{
+			if (UScrubbyPuppetBehaviorComponent* Puppet = Ghost->FindComponentByClass<UScrubbyPuppetBehaviorComponent>())
+			{
+				if (Puppet->ServerSubmitSkillCheckInput(this))
+				{
+					return;
+				}
+			}
+		}
+	}
+}
+
+bool AScrubbyPlayerBase::IsRagdollImmune() const
+{
+	if (PostRecoveryRagdollImmunityDuration <= 0.0f || RagdollImmunityEndTime < 0.0)
+	{
+		return false;
+	}
+
+	const UWorld* World = GetWorld();
+	return World && World->GetTimeSeconds() < RagdollImmunityEndTime;
+}
+
 bool AScrubbyPlayerBase::OnServerToolSwingImpact_Implementation(const FScrubbySwingImpactInfo& ImpactInfo)
 {
 	if (!HasAuthority() || ImpactInfo.InstigatorPawn == this || bIsRagdolled || bIsRecoveringFromRagdoll)
@@ -272,14 +358,17 @@ bool AScrubbyPlayerBase::OnServerToolSwingImpact_Implementation(const FScrubbySw
 	KnockbackDir.Normalize();
 
 	if (bAllowRagdollOnBigBonk
+		&& !IsRagdollImmune()
 		&& ImpactInfo.SwingSpeed >= BigBonkRagdollMinSwingSpeed
 		&& ImpactInfo.SwingArcDistance >= BigBonkRagdollMinArcDistance)
 	{
 		const float LaunchHoriz = FMath::Clamp(ImpactInfo.SwingSpeed * 0.72f, 450.0f, RagdollMaxImpulseSpeed);
 		const FVector RagdollLaunch = (KnockbackDir * LaunchHoriz) + FVector(0.0f, 0.0f, RagdollUpwardImpulseSpeed);
-		ServerEnterRagdoll(RagdollLaunch, DefaultRagdollDuration);
-		Multicast_PlayToolBonkFeedback(ImpactInfo.ImpactLocation, KnockbackDir, ImpactInfo.SwingSpeed);
-		return true;
+		if (ServerEnterRagdoll(RagdollLaunch, DefaultRagdollDuration))
+		{
+			Multicast_PlayToolBonkFeedback(ImpactInfo.ImpactLocation, KnockbackDir, ImpactInfo.SwingSpeed);
+			return true;
+		}
 	}
 
 	const float Alpha = FMath::Clamp(ImpactInfo.SwingSpeed / FMath::Max(AllyBonkReferenceMaxSwingSpeed, 1.0f), 0.0f, 1.0f);
@@ -293,7 +382,7 @@ bool AScrubbyPlayerBase::OnServerToolSwingImpact_Implementation(const FScrubbySw
 
 bool AScrubbyPlayerBase::ServerEnterRagdoll(FVector LaunchImpulse, float Duration)
 {
-	if (!HasAuthority() || bIsRagdolled || bIsRecoveringFromRagdoll)
+	if (!HasAuthority() || bIsRagdolled || bIsRecoveringFromRagdoll || IsRagdollImmune())
 	{
 		return false;
 	}
@@ -304,10 +393,48 @@ bool AScrubbyPlayerBase::ServerEnterRagdoll(FVector LaunchImpulse, float Duratio
 	}
 
 	ReplicatedRagdollImpulse = FVector_NetQuantize10(LaunchImpulse);
+	bReplicatedRagdollSlipFeetFirst = false;
 	ActiveRagdollDuration = (Duration > 0.0f) ? Duration : DefaultRagdollDuration;
 	RagdollStartTime = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
 	bIsRagdolled = true;
 	OnRep_IsRagdolled();
+
+	if (AScrubbyMissionPlayerState* MissionPS = GetPlayerState<AScrubbyMissionPlayerState>())
+	{
+		MissionPS->ServerRecordFall();
+	}
+
+	return true;
+}
+
+bool AScrubbyPlayerBase::ServerEnterSlipRagdoll(FVector SlipDirection, float SlideSpeed, float Duration)
+{
+	if (!HasAuthority() || bIsRagdolled || bIsRecoveringFromRagdoll || IsRagdollImmune())
+	{
+		return false;
+	}
+
+	FVector HorizontalDir(SlipDirection.X, SlipDirection.Y, 0.0f);
+	if (!HorizontalDir.Normalize())
+	{
+		HorizontalDir = GetActorForwardVector();
+		HorizontalDir.Z = 0.0f;
+		HorizontalDir.Normalize();
+	}
+
+	const float ClampedSlideSpeed = FMath::Clamp(SlideSpeed, 150.0f, RagdollMaxImpulseSpeed);
+	ReplicatedRagdollImpulse = FVector_NetQuantize10(HorizontalDir * ClampedSlideSpeed);
+	bReplicatedRagdollSlipFeetFirst = true;
+	ActiveRagdollDuration = (Duration > 0.0f) ? Duration : DefaultRagdollDuration;
+	RagdollStartTime = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+	bIsRagdolled = true;
+	OnRep_IsRagdolled();
+
+	if (AScrubbyMissionPlayerState* MissionPS = GetPlayerState<AScrubbyMissionPlayerState>())
+	{
+		MissionPS->ServerRecordFall();
+	}
+
 	return true;
 }
 
@@ -510,19 +637,68 @@ void AScrubbyPlayerBase::ApplyRagdollState(bool bEnableRagdoll)
 			const FVector Impulse(ReplicatedRagdollImpulse);
 			if (!Impulse.ContainsNaN() && !Impulse.IsNearlyZero())
 			{
-				if (!RagdollPelvisBoneName.IsNone() && MeshComp->IsSimulatingPhysics(RagdollPelvisBoneName))
+				if (bReplicatedRagdollSlipFeetFirst)
 				{
-					MeshComp->SetPhysicsLinearVelocity(Impulse, false, RagdollPelvisBoneName);
-					const FVector TumbleAxis = FVector::CrossProduct(FVector::UpVector, Impulse.GetSafeNormal()).GetSafeNormal();
-					if (!TumbleAxis.IsNearlyZero())
+					const FVector SlipDir = FVector(Impulse.X, Impulse.Y, 0.0f).GetSafeNormal();
+					const float SlideSpeed = FVector(Impulse.X, Impulse.Y, 0.0f).Size();
+					if (!SlipDir.IsNearlyZero())
 					{
-						MeshComp->SetPhysicsAngularVelocityInDegrees(TumbleAxis * 220.0f, false, RagdollPelvisBoneName);
+						MeshComp->SetAllPhysicsLinearVelocity(SlipDir * SlideSpeed, false);
+
+						const float PelvisZ = (!RagdollPelvisBoneName.IsNone() && MeshComp->DoesSocketExist(RagdollPelvisBoneName))
+							? MeshComp->GetSocketLocation(RagdollPelvisBoneName).Z
+							: (MeshComp->GetComponentLocation().Z + 90.0f);
+
+						const int32 NumBones = MeshComp->GetNumBones();
+						for (int32 BoneIdx = 0; BoneIdx < NumBones; ++BoneIdx)
+						{
+							const FName BoneName = MeshComp->GetBoneName(BoneIdx);
+							if (!BoneName.IsNone() && MeshComp->IsSimulatingPhysics(BoneName))
+							{
+								const float BodyZ = MeshComp->GetBoneLocation(BoneName).Z;
+								const float HeightNorm = FMath::Clamp((BodyZ - PelvisZ) / 85.0f, -1.0f, 1.0f);
+								FVector BodyVel = FVector::ZeroVector;
+								if (HeightNorm < 0.0f)
+								{
+									// Feet/legs shoot forward and slightly upward on slip.
+									const float LowerFactor = -HeightNorm;
+									BodyVel = (SlipDir * (SlideSpeed * (1.0f + LowerFactor * 0.85f))) + FVector(0.0f, 0.0f, 175.0f * LowerFactor);
+								}
+								else
+								{
+									// Torso and head lag slightly behind so the body falls backward while sliding forward.
+									BodyVel = (SlipDir * (SlideSpeed * FMath::Lerp(0.95f, 0.25f, HeightNorm))) + FVector(0.0f, 0.0f, 55.0f * (1.0f - HeightNorm));
+								}
+								MeshComp->SetPhysicsLinearVelocity(BodyVel, false, BoneName);
+							}
+						}
+
+						if (!RagdollPelvisBoneName.IsNone() && MeshComp->IsSimulatingPhysics(RagdollPelvisBoneName))
+						{
+							const FVector BackTumbleAxis = FVector::CrossProduct(SlipDir, FVector::UpVector).GetSafeNormal();
+							if (!BackTumbleAxis.IsNearlyZero())
+							{
+								MeshComp->SetPhysicsAngularVelocityInDegrees(BackTumbleAxis * 260.0f, false, RagdollPelvisBoneName);
+							}
+						}
 					}
 				}
-				static const FName HeadBone(TEXT("head"));
-				if (MeshComp->IsSimulatingPhysics(HeadBone))
+				else
 				{
-					MeshComp->SetPhysicsLinearVelocity(Impulse * 1.15f, false, HeadBone);
+					if (!RagdollPelvisBoneName.IsNone() && MeshComp->IsSimulatingPhysics(RagdollPelvisBoneName))
+					{
+						MeshComp->SetPhysicsLinearVelocity(Impulse, false, RagdollPelvisBoneName);
+						const FVector TumbleAxis = FVector::CrossProduct(FVector::UpVector, Impulse.GetSafeNormal()).GetSafeNormal();
+						if (!TumbleAxis.IsNearlyZero())
+						{
+							MeshComp->SetPhysicsAngularVelocityInDegrees(TumbleAxis * 220.0f, false, RagdollPelvisBoneName);
+						}
+					}
+					static const FName HeadBone(TEXT("head"));
+					if (MeshComp->IsSimulatingPhysics(HeadBone))
+					{
+						MeshComp->SetPhysicsLinearVelocity(Impulse * 1.15f, false, HeadBone);
+					}
 				}
 			}
 		}
@@ -662,6 +838,14 @@ void AScrubbyPlayerBase::FinishRagdollRecovery()
 	if (PlayerPhysicsComponent)
 	{
 		PlayerPhysicsComponent->SetFullRagdollActive(false);
+	}
+
+	if (PostRecoveryRagdollImmunityDuration > 0.0f)
+	{
+		if (const UWorld* World = GetWorld())
+		{
+			RagdollImmunityEndTime = World->GetTimeSeconds() + static_cast<double>(PostRecoveryRagdollImmunityDuration);
+		}
 	}
 }
 

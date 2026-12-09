@@ -1,0 +1,485 @@
+// Copyright Epic Games, Inc. All Rights Reserved.
+
+#include "Systems/AI/ScrubbyPuppetBehaviorComponent.h"
+
+#include "AIController.h"
+#include "Engine/World.h"
+#include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/GameStateBase.h"
+#include "GameFramework/Pawn.h"
+#include "GameFramework/PlayerController.h"
+#include "Net/UnrealNetwork.h"
+#include "Systems/AI/GazeDetectionComponent.h"
+#include "Systems/AI/ScrubbyGhostCharacter.h"
+#include "Systems/Cleaning/ScrubbyCleaningToolComponent.h"
+#include "Systems/Grab/ScrubbyGrabSyncComponent.h"
+#include "Systems/Player/ScrubbyDurabilityComponent.h"
+#include "Systems/Player/ScrubbyPlayerBase.h"
+
+UScrubbyPuppetBehaviorComponent::UScrubbyPuppetBehaviorComponent()
+{
+}
+
+void UScrubbyPuppetBehaviorComponent::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
+{
+	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
+
+	DOREPLIFETIME(UScrubbyPuppetBehaviorComponent, PuppetPhase);
+	DOREPLIFETIME(UScrubbyPuppetBehaviorComponent, SkillCheckState);
+}
+
+void UScrubbyPuppetBehaviorComponent::BeginPlay()
+{
+	Super::BeginPlay();
+
+	if (HasOwnerAuthority())
+	{
+		if (UWorld* World = GetWorld())
+		{
+			PhaseStartTime = World->GetTimeSeconds();
+			World->GetTimerManager().SetTimer(
+				LogicTimerHandle,
+				this,
+				&UScrubbyPuppetBehaviorComponent::TickPuppetServer,
+				0.05f,
+				true);
+		}
+	}
+}
+
+void UScrubbyPuppetBehaviorComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	if (UWorld* World = GetWorld())
+	{
+		World->GetTimerManager().ClearTimer(LogicTimerHandle);
+	}
+
+	Super::EndPlay(EndPlayReason);
+}
+
+void UScrubbyPuppetBehaviorComponent::OnGhostCountered()
+{
+	if (!HasOwnerAuthority())
+	{
+		return;
+	}
+
+	if (SkillCheckState.bActive)
+	{
+		ServerCancelTugOfWar();
+	}
+
+	if (AScrubbyGhostCharacter* Ghost = GetOwningGhost())
+	{
+		Ghost->StunGhost();
+	}
+	SetPuppetPhaseOnServer(EScrubbyPuppetPhase::RetreatCooldown);
+}
+
+bool UScrubbyPuppetBehaviorComponent::OnGhostPushedByChant(FVector /*PushDirection*/, float /*PushDistanceCm*/, bool bInterruptTelegraph)
+{
+	if (!HasOwnerAuthority())
+	{
+		return false;
+	}
+
+	const bool bInTelegraphOrTug = (PuppetPhase == EScrubbyPuppetPhase::Reaching || PuppetPhase == EScrubbyPuppetPhase::TugOfWar);
+	if (bInterruptTelegraph && bInTelegraphOrTug)
+	{
+		if (SkillCheckState.bActive)
+		{
+			ServerCancelTugOfWar();
+		}
+		if (AScrubbyGhostCharacter* Ghost = GetOwningGhost())
+		{
+			Ghost->StunGhost();
+		}
+		SetPuppetPhaseOnServer(EScrubbyPuppetPhase::RetreatCooldown);
+		return true;
+	}
+
+	return false;
+}
+
+void UScrubbyPuppetBehaviorComponent::OnChaosDirectorStimulus(FVector /*TargetLocation*/, AActor* TargetActor, bool /*bUrgent*/)
+{
+	if (!HasOwnerAuthority() || PuppetPhase != EScrubbyPuppetPhase::IdleFrozen)
+	{
+		return;
+	}
+
+	if (AScrubbyGhostCharacter* Ghost = GetOwningGhost())
+	{
+		if (IsValidAliveTarget(TargetActor))
+		{
+			Ghost->SetCurrentTarget(TargetActor);
+		}
+	}
+}
+
+bool UScrubbyPuppetBehaviorComponent::ServerSubmitSkillCheckInput(APawn* SubmittingPawn)
+{
+	if (!HasOwnerAuthority() || !SkillCheckState.bActive || SubmittingPawn != ActiveTugTarget.Get())
+	{
+		return false;
+	}
+
+	const bool bInsideZone = (SkillCheckState.CursorPosition >= SkillCheckState.ZoneStart && SkillCheckState.CursorPosition <= SkillCheckState.ZoneEnd);
+	ResolveTugOfWar(bInsideZone, !bInsideZone);
+	return true;
+}
+
+void UScrubbyPuppetBehaviorComponent::ServerCancelTugOfWar()
+{
+	if (!HasOwnerAuthority() || !SkillCheckState.bActive)
+	{
+		return;
+	}
+
+	ResolveTugOfWar(true, false);
+}
+
+void UScrubbyPuppetBehaviorComponent::TickPuppetServer()
+{
+	AScrubbyGhostCharacter* Ghost = GetOwningGhost();
+	AAIController* AI = GetOwningAIController();
+	UWorld* World = GetWorld();
+	if (!HasOwnerAuthority() || !Ghost || !World)
+	{
+		return;
+	}
+
+	if (Ghost->GetCurrentGhostState() == EScrubbyGhostState::Disabled || Ghost->GetCurrentGhostState() == EScrubbyGhostState::Stunned)
+	{
+		if (SkillCheckState.bActive)
+		{
+			ServerCancelTugOfWar();
+		}
+		return;
+	}
+
+	const double Now = World->GetTimeSeconds();
+	const UGazeDetectionComponent* GazeComp = Ghost->FindComponentByClass<UGazeDetectionComponent>();
+	const bool bWatched = GazeComp ? GazeComp->IsBeingWatched() : false;
+
+	switch (PuppetPhase)
+	{
+	case EScrubbyPuppetPhase::IdleFrozen:
+	{
+		if (AI)
+		{
+			AI->StopMovement();
+		}
+
+		if (bWatched)
+		{
+			UnwatchedStartTime = -1.0;
+			return;
+		}
+
+		if (UnwatchedStartTime < 0.0)
+		{
+			UnwatchedStartTime = Now;
+			return;
+		}
+
+		if ((Now - UnwatchedStartTime) >= static_cast<double>(UnwatchedDelaySeconds))
+		{
+			if (APawn* TargetPawn = FindBestToolHolderTarget())
+			{
+				Ghost->SetCurrentTarget(TargetPawn);
+				SetPuppetPhaseOnServer(EScrubbyPuppetPhase::Stalking);
+			}
+		}
+		return;
+	}
+
+	case EScrubbyPuppetPhase::Stalking:
+	{
+		if (bWatched)
+		{
+			UnwatchedStartTime = -1.0;
+			SetPuppetPhaseOnServer(EScrubbyPuppetPhase::IdleFrozen);
+			return;
+		}
+
+		APawn* TargetPawn = Cast<APawn>(Ghost->GetCurrentTarget());
+		if (!IsValidAliveTarget(TargetPawn))
+		{
+			TargetPawn = FindBestToolHolderTarget();
+			Ghost->SetCurrentTarget(TargetPawn);
+		}
+
+		if (!TargetPawn)
+		{
+			SetPuppetPhaseOnServer(EScrubbyPuppetPhase::IdleFrozen);
+			return;
+		}
+
+		if (AI)
+		{
+			AI->MoveToActor(TargetPawn, FMath::Max(45.0f, ReachTriggerDistance * 0.65f));
+		}
+
+		if (FVector::DistSquared(Ghost->GetActorLocation(), TargetPawn->GetActorLocation()) <= FMath::Square(ReachTriggerDistance))
+		{
+			if (AI)
+			{
+				AI->StopMovement();
+			}
+			SetPuppetPhaseOnServer(EScrubbyPuppetPhase::Reaching);
+		}
+		return;
+	}
+
+	case EScrubbyPuppetPhase::Reaching:
+	{
+		if (AI)
+		{
+			AI->StopMovement();
+		}
+
+		// Teammate gaze freezes reaching only before TugOfWar starts.
+		if (bWatched)
+		{
+			UnwatchedStartTime = -1.0;
+			SetPuppetPhaseOnServer(EScrubbyPuppetPhase::IdleFrozen);
+			return;
+		}
+
+		APawn* TargetPawn = Cast<APawn>(Ghost->GetCurrentTarget());
+		if (!IsValidAliveTarget(TargetPawn))
+		{
+			SetPuppetPhaseOnServer(EScrubbyPuppetPhase::RetreatCooldown);
+			return;
+		}
+
+		if ((Now - PhaseStartTime) >= static_cast<double>(ReachTelegraphDuration))
+		{
+			StartTugOfWar(TargetPawn);
+		}
+		return;
+	}
+
+	case EScrubbyPuppetPhase::TugOfWar:
+	{
+		// Teammate looking does NOT win or pause Tug-of-War (GDD §08).
+		APawn* TargetPawn = ActiveTugTarget.Get();
+		if (!IsValidAliveTarget(TargetPawn))
+		{
+			ServerCancelTugOfWar();
+			return;
+		}
+
+		const float Delta = 0.05f;
+		SkillCheckState.CursorPosition += SkillCheckCursorDir * SkillCheckCursorSpeed * Delta;
+		if (SkillCheckState.CursorPosition >= 1.0f)
+		{
+			SkillCheckState.CursorPosition = 1.0f;
+			SkillCheckCursorDir = -1.0f;
+		}
+		else if (SkillCheckState.CursorPosition <= 0.0f)
+		{
+			SkillCheckState.CursorPosition = 0.0f;
+			SkillCheckCursorDir = 1.0f;
+		}
+
+		SkillCheckState.TimeRemaining = FMath::Max(0.0f, SkillCheckState.TimeRemaining - Delta);
+		OnRep_SkillCheckState();
+
+		if (SkillCheckState.TimeRemaining <= 0.0f)
+		{
+			ResolveTugOfWar(false, true);
+		}
+		return;
+	}
+
+	case EScrubbyPuppetPhase::RetreatCooldown:
+	{
+		if (AI)
+		{
+			AI->StopMovement();
+		}
+
+		if ((Now - PhaseStartTime) >= static_cast<double>(RetreatCooldownDuration))
+		{
+			UnwatchedStartTime = -1.0;
+			SetPuppetPhaseOnServer(EScrubbyPuppetPhase::IdleFrozen);
+		}
+		return;
+	}
+	}
+}
+
+void UScrubbyPuppetBehaviorComponent::SetPuppetPhaseOnServer(EScrubbyPuppetPhase NewPhase)
+{
+	if (!HasOwnerAuthority() || PuppetPhase == NewPhase)
+	{
+		return;
+	}
+
+	const EScrubbyPuppetPhase OldPhase = PuppetPhase;
+	PuppetPhase = NewPhase;
+	PhaseStartTime = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+
+	if (AScrubbyGhostCharacter* Ghost = GetOwningGhost())
+	{
+		switch (NewPhase)
+		{
+		case EScrubbyPuppetPhase::IdleFrozen:
+			Ghost->SetAttackPhase(EScrubbyGhostAttackPhase::None);
+			Ghost->SetGhostState(EScrubbyGhostState::Idle);
+			break;
+		case EScrubbyPuppetPhase::Stalking:
+			Ghost->SetAttackPhase(EScrubbyGhostAttackPhase::None);
+			Ghost->SetGhostState(EScrubbyGhostState::Chasing);
+			break;
+		case EScrubbyPuppetPhase::Reaching:
+			Ghost->SetGhostState(EScrubbyGhostState::Attack);
+			Ghost->SetAttackPhase(EScrubbyGhostAttackPhase::Warning);
+			break;
+		case EScrubbyPuppetPhase::TugOfWar:
+			Ghost->SetGhostState(EScrubbyGhostState::Attack);
+			Ghost->SetAttackPhase(EScrubbyGhostAttackPhase::Hit);
+			break;
+		case EScrubbyPuppetPhase::RetreatCooldown:
+			Ghost->SetAttackPhase(EScrubbyGhostAttackPhase::Recovery);
+			Ghost->SetGhostState(EScrubbyGhostState::Roaming);
+			break;
+		}
+	}
+
+	OnRep_PuppetPhase(OldPhase);
+}
+
+APawn* UScrubbyPuppetBehaviorComponent::FindBestToolHolderTarget() const
+{
+	const AScrubbyGhostCharacter* Ghost = GetOwningGhost();
+	const UWorld* World = GetWorld();
+	if (!Ghost || !World)
+	{
+		return nullptr;
+	}
+
+	APawn* BestToolHolder = nullptr;
+	float BestToolDistSq = MAX_flt;
+	APawn* FallbackPawn = nullptr;
+	float FallbackDistSq = MAX_flt;
+
+	for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It)
+	{
+		const APlayerController* PC = It->Get();
+		APawn* Candidate = PC ? PC->GetPawn() : nullptr;
+		if (!IsValidAliveTarget(Candidate))
+		{
+			continue;
+		}
+
+		const float DistSq = FVector::DistSquared(Ghost->GetActorLocation(), Candidate->GetActorLocation());
+		bool bHoldsTool = false;
+		if (const UScrubbyGrabSyncComponent* GrabComp = Candidate->FindComponentByClass<UScrubbyGrabSyncComponent>())
+		{
+			auto CheckHand = [](const FScrubbyHandSyncState& Hand) -> bool
+			{
+				return Hand.IsHolding() && IsValid(Hand.HeldActor) && Hand.HeldActor->FindComponentByClass<UScrubbyCleaningToolComponent>() != nullptr;
+			};
+			bHoldsTool = CheckHand(GrabComp->GetHandState(EScrubbyHandSide::Left))
+				|| CheckHand(GrabComp->GetHandState(EScrubbyHandSide::Right));
+		}
+
+		if (bHoldsTool && DistSq < BestToolDistSq)
+		{
+			BestToolDistSq = DistSq;
+			BestToolHolder = Candidate;
+		}
+		else if (DistSq < FallbackDistSq)
+		{
+			FallbackDistSq = DistSq;
+			FallbackPawn = Candidate;
+		}
+	}
+
+	return BestToolHolder ? BestToolHolder : FallbackPawn;
+}
+
+void UScrubbyPuppetBehaviorComponent::StartTugOfWar(APawn* TargetPawn)
+{
+	if (!HasOwnerAuthority() || !IsValid(TargetPawn))
+	{
+		SetPuppetPhaseOnServer(EScrubbyPuppetPhase::RetreatCooldown);
+		return;
+	}
+
+	ActiveTugTarget = TargetPawn;
+	const float ZoneWidth = IsSoloSession() ? SoloZoneWidth : CoopZoneWidth;
+	const float Center = FMath::FRandRange(0.25f, 0.75f);
+
+	SkillCheckState.bActive = true;
+	SkillCheckState.TargetPawn = TargetPawn;
+	SkillCheckState.CursorPosition = 0.0f;
+	SkillCheckState.ZoneStart = FMath::Clamp(Center - (ZoneWidth * 0.5f), 0.05f, 0.90f);
+	SkillCheckState.ZoneEnd = FMath::Clamp(SkillCheckState.ZoneStart + ZoneWidth, SkillCheckState.ZoneStart + 0.05f, 0.95f);
+	SkillCheckState.TimeRemaining = SkillCheckDuration;
+	SkillCheckCursorDir = 1.0f;
+
+	SetPuppetPhaseOnServer(EScrubbyPuppetPhase::TugOfWar);
+	OnRep_SkillCheckState();
+}
+
+void UScrubbyPuppetBehaviorComponent::ResolveTugOfWar(bool bPlayerWon, bool bApplyLossPenalty)
+{
+	APawn* TargetPawn = ActiveTugTarget.Get();
+	ActiveTugTarget.Reset();
+
+	SkillCheckState.bActive = false;
+	SkillCheckState.TargetPawn = nullptr;
+	SkillCheckState.TimeRemaining = 0.0f;
+	OnRep_SkillCheckState();
+
+	if (!bPlayerWon && bApplyLossPenalty && IsValid(TargetPawn))
+	{
+		if (UScrubbyGrabSyncComponent* GrabComp = TargetPawn->FindComponentByClass<UScrubbyGrabSyncComponent>())
+		{
+			GrabComp->ForceDropAll();
+		}
+
+		if (UScrubbyDurabilityComponent* DurabilityComp = TargetPawn->FindComponentByClass<UScrubbyDurabilityComponent>())
+		{
+			DurabilityComp->ServerApplyDurabilityLoss(1, GetOwner());
+		}
+
+		if (AScrubbyPlayerBase* PlayerBase = Cast<AScrubbyPlayerBase>(TargetPawn))
+		{
+			const AActor* OwnerActor = GetOwner();
+			const FVector AwayDir = OwnerActor
+				? (PlayerBase->GetActorLocation() - OwnerActor->GetActorLocation()).GetSafeNormal2D()
+				: -PlayerBase->GetActorForwardVector();
+			PlayerBase->LaunchCharacter((AwayDir * TugLossKnockbackSpeed) + FVector(0.0f, 0.0f, 120.0f), false, false);
+		}
+	}
+
+	Multicast_OnTugResolved(TargetPawn, bPlayerWon);
+	SetPuppetPhaseOnServer(EScrubbyPuppetPhase::RetreatCooldown);
+}
+
+bool UScrubbyPuppetBehaviorComponent::IsSoloSession() const
+{
+	const UWorld* World = GetWorld();
+	const AGameStateBase* GS = World ? World->GetGameState() : nullptr;
+	return GS ? (GS->PlayerArray.Num() <= 1) : true;
+}
+
+void UScrubbyPuppetBehaviorComponent::OnRep_PuppetPhase(EScrubbyPuppetPhase OldPhase)
+{
+	OnPuppetPhaseChanged.Broadcast(PuppetPhase, OldPhase);
+}
+
+void UScrubbyPuppetBehaviorComponent::OnRep_SkillCheckState()
+{
+	OnSkillCheckUpdated.Broadcast(SkillCheckState);
+}
+
+void UScrubbyPuppetBehaviorComponent::Multicast_OnTugResolved_Implementation(APawn* TargetPawn, bool bPlayerWon)
+{
+	OnTugResolved.Broadcast(TargetPawn, bPlayerWon);
+}

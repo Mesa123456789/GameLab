@@ -16,6 +16,7 @@ class UPrimitiveComponent;
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnScrubbyToolHolderChanged, APawn*, NewHolder, int32, NewHandCount);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnScrubbyToolCleaningActiveChanged, bool, bActive);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnScrubbyToolScrubTickApplied, AActor*, CleanedActor, float, NewProgress);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnScrubbyToolLevelChanged, int32, NewToolLevel);
 
 /**
  * Replicated component attached to BP_CleaningTool (Mop / CobwebBroom) that owns server-authoritative
@@ -43,6 +44,26 @@ public:
 	/** Fires on Server whenever a scrub tick applies progress to a valid overlapping cleanable target. */
 	UPROPERTY(BlueprintAssignable, Category = "ScrubbyBoo|Cleaning")
 	FOnScrubbyToolScrubTickApplied OnScrubTickApplied;
+
+	/** Fires on Server and all Clients whenever ToolLevel changes. */
+	UPROPERTY(BlueprintAssignable, Category = "ScrubbyBoo|Cleaning")
+	FOnScrubbyToolLevelChanged OnToolLevelChanged;
+
+	/** Server-only setter to apply a player's upgraded equipment level (1..3). */
+	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "ScrubbyBoo|Cleaning")
+	void ServerSetToolLevel(int32 NewLevel);
+
+	/** Returns the current replicated equipment level (1..3). */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|Cleaning")
+	int32 GetToolLevel() const { return ToolLevel; }
+
+	/** Returns true when this tool is a Mop upgraded to Lv.3, unlocking Mop Counter-Swing (GDD: ม็อบฟาดสวน). */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|Cleaning")
+	bool CanMopCounterSwing() const { return TargetDirtType == EScrubbyDirtType::Stain && ToolLevel >= 3; }
+
+	/** Returns effective scrub duration (seconds) after applying ToolLevel speed scaling. */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|Cleaning")
+	float GetEffectiveCleaningDuration() const;
 
 	/** Registers the tool's HeadCleanZone primitive component (call from BeginPlay in BP_CleaningTool). */
 	UFUNCTION(BlueprintCallable, Category = "ScrubbyBoo|Cleaning")
@@ -96,6 +117,22 @@ protected:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Cleaning")
 	bool bAllowMultiPlayerGrab = false;
 
+	/** Equipment upgrade level (1..3). Lv.2 speeds up cleaning; Lv.3 Mop unlocks Counter-Swing. */
+	UPROPERTY(EditAnywhere, ReplicatedUsing = OnRep_ToolLevel, BlueprintReadOnly, Category = "ScrubbyBoo|Cleaning", meta = (ClampMin = "1", ClampMax = "3"))
+	int32 ToolLevel = 1;
+
+	/** Duration multiplier at Lv.2 for Mop (3 strokes -> 2 strokes = 0.667). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Cleaning|Upgrades", meta = (ClampMin = "0.1", ClampMax = "2.0"))
+	float MopLv2DurationMultiplier = 0.667f;
+
+	/** Speed multiplier at Lv.2 for Broom (Cobweb). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Cleaning|Upgrades", meta = (ClampMin = "0.5", ClampMax = "5.0"))
+	float BroomLv2SpeedMultiplier = 1.35f;
+
+	/** Speed multiplier at Lv.3 for Broom (Cobweb). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Cleaning|Upgrades", meta = (ClampMin = "0.5", ClampMax = "5.0"))
+	float BroomLv3SpeedMultiplier = 1.75f;
+
 	/** Replicated holder pawn owning this tool. */
 	UPROPERTY(ReplicatedUsing = OnRep_CurrentHolder, BlueprintReadOnly, Category = "ScrubbyBoo|Cleaning")
 	TObjectPtr<APawn> CurrentHolder = nullptr;
@@ -116,6 +153,9 @@ protected:
 
 	UFUNCTION()
 	void OnRep_IsCleaningActive();
+
+	UFUNCTION()
+	void OnRep_ToolLevel();
 
 private:
 	void RefreshServerCleaningTimer();

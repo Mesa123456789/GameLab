@@ -222,7 +222,31 @@ struct SCRUBBYBOOGAME_API FScrubbyCleaningProgress
 	UPROPERTY(BlueprintReadOnly, Category = "ScrubbyBoo|Cleaning")
 	int32 GarbageRemaining = 0;
 
-	/** True when at least one task exists and all categories have reached zero remaining. */
+	/** True when at least one task exists and all mandatory categories have reached zero remaining. */
 	UPROPERTY(BlueprintReadOnly, Category = "ScrubbyBoo|Cleaning")
 	bool bAllCompleted = false;
+
+	/** Sum of TaskWeight across all registered cleanables. */
+	UPROPERTY(BlueprintReadOnly, Category = "ScrubbyBoo|Cleaning")
+	float TotalWeight = 0.0f;
+
+	/** Sum of completed weighted progress across all registered cleanables. */
+	UPROPERTY(BlueprintReadOnly, Category = "ScrubbyBoo|Cleaning")
+	float CompletedWeight = 0.0f;
+
+	/** Weighted completion percentage in [0.0, 100.0] (never rounded to 100.0 unless bAllCompleted is true). */
+	UPROPERTY(BlueprintReadOnly, Category = "ScrubbyBoo|Cleaning")
+	float WeightedCompletedPercent = 0.0f;
+
+	/** Total mandatory cleanables registered in the level. */
+	UPROPERTY(BlueprintReadOnly, Category = "ScrubbyBoo|Cleaning")
+	int32 MandatoryTotal = 0;
+
+	/** Uncleaned mandatory cleanables remaining. */
+	UPROPERTY(BlueprintReadOnly, Category = "ScrubbyBoo|Cleaning")
+	int32 MandatoryRemaining = 0;
+
+	/** Fraction [0.0, 1.0] of the round's allowed re-dirty budget consumed so far. */
+	UPROPERTY(BlueprintReadOnly, Category = "ScrubbyBoo|Cleaning")
+	float RedirtyBudgetUsedRatio = 0.0f;
 };

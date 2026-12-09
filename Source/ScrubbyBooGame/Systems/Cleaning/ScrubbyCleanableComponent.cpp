@@ -2,6 +2,7 @@
 
 #include "Systems/Cleaning/ScrubbyCleanableComponent.h"
 
+#include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "GameFramework/Pawn.h"
 #include "Net/UnrealNetwork.h"
@@ -23,6 +24,14 @@ void UScrubbyCleanableComponent::GetLifetimeReplicatedProps(TArray<FLifetimeProp
 void UScrubbyCleanableComponent::BeginPlay()
 {
 	Super::BeginPlay();
+
+	if (TaskId.IsNone())
+	{
+		if (const AActor* OwnerActor = GetOwner())
+		{
+			TaskId = OwnerActor->GetFName();
+		}
+	}
 
 	if (bIsCompleted)
 	{
@@ -48,6 +57,7 @@ bool UScrubbyCleanableComponent::AddCleaningProgress(float DeltaProgress, APawn*
 	if (CleaningProgress >= 1.0f - KINDA_SMALL_NUMBER)
 	{
 		CleaningProgress = 1.0f;
+		LastCompletedServerTime = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
 		bIsCompleted = true;
 		OnRep_IsCompleted();
 		return true;
@@ -67,8 +77,54 @@ bool UScrubbyCleanableComponent::CompleteCollection(APawn* /*InstigatorPawn*/)
 	CleaningProgress = 1.0f;
 	OnRep_CleaningProgress();
 
+	LastCompletedServerTime = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
 	bIsCompleted = true;
 	OnRep_IsCompleted();
+	return true;
+}
+
+bool UScrubbyCleanableComponent::IsOnRedirtyCooldown() const
+{
+	if (RedirtyCooldownSeconds <= 0.0f)
+	{
+		return false;
+	}
+
+	const UWorld* World = GetWorld();
+	if (!World || LastCompletedServerTime < 0.0)
+	{
+		return false;
+	}
+
+	return (World->GetTimeSeconds() - LastCompletedServerTime) < static_cast<double>(RedirtyCooldownSeconds);
+}
+
+bool UScrubbyCleanableComponent::ServerRedirty(float NewProgress, bool bBypassCooldown)
+{
+	AActor* OwnerActor = GetOwner();
+	if (!OwnerActor || !OwnerActor->HasAuthority())
+	{
+		return false;
+	}
+
+	if (!bBypassCooldown && IsOnRedirtyCooldown())
+	{
+		return false;
+	}
+
+	const float ClampedTarget = FMath::Clamp(NewProgress, 0.0f, 0.99f);
+	if (!bIsCompleted && ClampedTarget >= CleaningProgress - KINDA_SMALL_NUMBER)
+	{
+		return false;
+	}
+
+	bIsCompleted = false;
+	bCompletionBroadcasted = false;
+	CleaningProgress = ClampedTarget;
+
+	OnRep_IsCompleted();
+	OnRep_CleaningProgress();
+	OnRedirtied.Broadcast(OwnerActor, DirtType, CleaningProgress);
 	return true;
 }
 
@@ -79,12 +135,31 @@ void UScrubbyCleanableComponent::OnRep_CleaningProgress()
 
 void UScrubbyCleanableComponent::OnRep_IsCompleted()
 {
-	if (!bIsCompleted)
+	if (bIsCompleted)
 	{
-		return;
+		ApplyCompletionSideEffects();
 	}
+	else
+	{
+		RestoreVisibilityAndCollision();
+	}
+}
 
-	ApplyCompletionSideEffects();
+void UScrubbyCleanableComponent::RestoreVisibilityAndCollision()
+{
+	bCompletionBroadcasted = false;
+
+	if (AActor* OwnerActor = GetOwner())
+	{
+		if (bHideOwnerOnComplete)
+		{
+			OwnerActor->SetActorHiddenInGame(false);
+		}
+		if (bDisableCollisionOnComplete)
+		{
+			OwnerActor->SetActorEnableCollision(true);
+		}
+	}
 }
 
 void UScrubbyCleanableComponent::ApplyCompletionSideEffects()

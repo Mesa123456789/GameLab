@@ -10,6 +10,7 @@
 #include "ScrubbyGhostCharacter.generated.h"
 
 class UGazeDetectionComponent;
+class UScrubbyGhostBehaviorBase;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnScrubbyGhostStateChanged, EScrubbyGhostState, NewState, EScrubbyGhostState, OldState);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnScrubbyGhostAttackPhaseChanged, EScrubbyGhostAttackPhase, NewPhase);
@@ -76,6 +77,22 @@ public:
 	/** Attempts to stun the ghost (validating current attack phase timing). Returns true if stunned. */
 	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "ScrubbyBoo|AI")
 	bool StunGhost(float OverrideDuration = -1.0f);
+
+	/** Returns true when this ghost is currently in an open Mop Lv.3 Counter-Swing window. */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|AI|Stun")
+	bool IsInCounterWindow() const;
+
+	/** Returns true if this ghost in its current form can interrupt an active Revival Ritual. */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|AI")
+	bool CanInterruptRevivalRitual() const;
+
+	/** Returns true if an attached custom ghost behavior component owns this ghost's AI loop. */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|AI")
+	bool HasCustomBehaviorController() const;
+
+	/** Server-only push/stagger applied by P2 Voice Push Spell. Returns true if a telegraph was interrupted. */
+	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "ScrubbyBoo|AI")
+	bool TryPushStaggerGhost(FVector PushDirection, float PushDistanceCm, bool bInterruptTelegraph);
 
 	// ~ IScrubbyImpactableInterface
 	virtual bool OnServerToolSwingImpact_Implementation(const FScrubbySwingImpactInfo& ImpactInfo) override;
@@ -215,6 +232,14 @@ protected:
 	/** Gentle upward hop speed (cm/s) applied to the ghost on a tool swing impact. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|AI", meta = (ClampMin = "0.0", ClampMax = "400.0"))
 	float GhostBonkUpwardHopSpeed = 60.0f;
+
+	/** When true, only Mop Lv.3 (CanMopCounterSwing) can stun this ghost during its Counter Window. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|AI|Stun")
+	bool bRequireMopLv3ForCounterStun = true;
+
+	/** Optional debug/testing override allowing any swung tool to trigger Counter-Stun regardless of Mop Lv.3. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|AI|Stun")
+	bool bAllowAnyToolStunForTesting = false;
 
 	/** Replicated high-level ghost state. */
 	UPROPERTY(ReplicatedUsing = OnRep_GhostState, BlueprintReadOnly, Category = "ScrubbyBoo|AI")

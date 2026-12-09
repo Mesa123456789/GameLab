@@ -127,6 +127,27 @@ void FChantFuzzyTracker::ProcessTranscriptInternal(const FString& RawTranscript,
 		}
 	}
 
+	if (CommittedTargetIdx > 0 && AllClusters.Num() > 0)
+	{
+		// Re-anchor ConsumedClusterIdx whenever Whisper's sliding audio window shifts forward or shrinks.
+		const bool bNextMatchesFromCursor = (CommittedTargetIdx < Tokens.Num())
+			&& (ConsumedClusterIdx < AllClusters.Num())
+			&& (FindBestMatchForToken(Tokens[CommittedTargetIdx], WordSpans, AllClusters, ConsumedClusterIdx).Similarity >= Config.MatchSimilarityThreshold);
+
+		if (ConsumedClusterIdx >= AllClusters.Num() || !bNextMatchesFromCursor)
+		{
+			const FCandidateMatch PrevMatch = FindBestMatchForToken(Tokens[CommittedTargetIdx - 1], WordSpans, AllClusters, 0);
+			if (PrevMatch.Similarity >= Config.MatchSimilarityThreshold && PrevMatch.EndClusterIdx < ConsumedClusterIdx)
+			{
+				ConsumedClusterIdx = PrevMatch.EndClusterIdx;
+			}
+			else if (ConsumedClusterIdx >= AllClusters.Num() && PrevMatch.Similarity < Config.MatchSimilarityThreshold)
+			{
+				ConsumedClusterIdx = 0;
+			}
+		}
+	}
+
 	while (CommittedTargetIdx < Tokens.Num() && !bIsTerminated)
 	{
 		FVoiceChantToken& CurrentTarget = Tokens[CommittedTargetIdx];
@@ -157,22 +178,37 @@ void FChantFuzzyTracker::ProcessTranscriptInternal(const FString& RawTranscript,
 			continue;
 		}
 
-		// Only apply lookahead skipping / WordFailed penalties on the authoritative FINAL transcript;
-		// noisy partial transcripts must never skip tokens or early-fizzle before speech ends.
-		if (bIsFinal)
+		// Apply lookahead skipping on FINAL transcripts, and high-confidence lookahead on PARTIAL transcripts
+		// (only when lookahead + following token both match cleanly, so long multi-line chants never freeze).
 		{
 			int32 FoundLookaheadIdx = INDEX_NONE;
 			FCandidateMatch LookaheadMatch;
 			const int32 MaxLookIdx = FMath::Min(Tokens.Num() - 1, CommittedTargetIdx + Config.LookaheadTokens);
+			const float MinPartialLookSim = FMath::Max(Config.MatchSimilarityThreshold, 0.82f);
 
 			for (int32 LookIdx = CommittedTargetIdx + 1; LookIdx <= MaxLookIdx; ++LookIdx)
 			{
 				const FCandidateMatch Candidate = FindBestMatchForToken(Tokens[LookIdx], WordSpans, AllClusters, ConsumedClusterIdx);
-				if (Candidate.Similarity >= Config.MatchSimilarityThreshold)
+				if (bIsFinal)
 				{
-					FoundLookaheadIdx = LookIdx;
-					LookaheadMatch = Candidate;
-					break;
+					if (Candidate.Similarity >= Config.MatchSimilarityThreshold)
+					{
+						FoundLookaheadIdx = LookIdx;
+						LookaheadMatch = Candidate;
+						break;
+					}
+				}
+				else if (Candidate.Similarity >= MinPartialLookSim)
+				{
+					const bool bConfirmedByNextToken = (LookIdx + 1 < Tokens.Num())
+						&& (FindBestMatchForToken(Tokens[LookIdx + 1], WordSpans, AllClusters, Candidate.EndClusterIdx).Similarity >= Config.MatchSimilarityThreshold);
+					const bool bIsStrongLastToken = (LookIdx == Tokens.Num() - 1) && (Candidate.Similarity >= 0.85f);
+					if (bConfirmedByNextToken || bIsStrongLastToken)
+					{
+						FoundLookaheadIdx = LookIdx;
+						LookaheadMatch = Candidate;
+						break;
+					}
 				}
 			}
 
@@ -204,7 +240,7 @@ void FChantFuzzyTracker::ProcessTranscriptInternal(const FString& RawTranscript,
 					FailEvent.TotalFailures = FailureCount;
 					OutEvents.Add(MoveTemp(FailEvent));
 
-					if (FailureCount > Config.MaxAllowedMistakes)
+					if (bIsFinal && FailureCount > Config.MaxAllowedMistakes)
 					{
 						FinalizeResolution(true, OutEvents);
 						return;

@@ -2,6 +2,21 @@
 
 #include "Systems/VoiceCasting/Audio/VoiceVAD.h"
 
+namespace
+{
+	void AppendRollingUtteranceFrame(TArray<float>& UtteranceBuffer, const float* Frame, int32 FrameSamples, int32 MaxUtteranceSamples)
+	{
+		if (UtteranceBuffer.Num() + FrameSamples > MaxUtteranceSamples)
+		{
+			const int32 Excess = (UtteranceBuffer.Num() + FrameSamples) - MaxUtteranceSamples;
+			// Drop at least 1 second from the front so rolling long chants amortize memmove cleanly.
+			const int32 TrimCount = FMath::Min(UtteranceBuffer.Num(), FMath::Max(Excess, ScrubbyVoiceConstants::WhisperSampleRateHz));
+			UtteranceBuffer.RemoveAt(0, TrimCount, EAllowShrinking::No);
+		}
+		UtteranceBuffer.Append(Frame, FrameSamples);
+	}
+}
+
 FVoiceVAD::FVoiceVAD()
 {
 	Configure(FVoiceVADConfig());
@@ -170,10 +185,7 @@ void FVoiceVAD::ProcessFrame(const float* Frame320)
 	}
 	else if (State == EVoiceVADState::Speech)
 	{
-		if (UtteranceBuffer.Num() + FrameSizeSamples <= MaxUtteranceSamples)
-		{
-			UtteranceBuffer.Append(Frame320, FrameSizeSamples);
-		}
+		AppendRollingUtteranceFrame(UtteranceBuffer, Frame320, FrameSizeSamples, MaxUtteranceSamples);
 
 		if (bFrameIsSpeech)
 		{
@@ -187,10 +199,7 @@ void FVoiceVAD::ProcessFrame(const float* Frame320)
 	}
 	else // EVoiceVADState::Hangover
 	{
-		if (UtteranceBuffer.Num() + FrameSizeSamples <= MaxUtteranceSamples)
-		{
-			UtteranceBuffer.Append(Frame320, FrameSizeSamples);
-		}
+		AppendRollingUtteranceFrame(UtteranceBuffer, Frame320, FrameSizeSamples, MaxUtteranceSamples);
 
 		if (bFrameIsSpeech)
 		{

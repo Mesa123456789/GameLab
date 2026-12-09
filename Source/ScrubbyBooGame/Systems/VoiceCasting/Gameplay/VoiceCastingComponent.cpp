@@ -8,6 +8,7 @@
 #include "GameFramework/Pawn.h"
 #include "Net/UnrealNetwork.h"
 #include "Systems/AI/ScrubbyGhostCharacter.h"
+#include "Systems/AI/ScrubbyNoblemanBehaviorComponent.h"
 #include "Systems/Player/ScrubbyPlayerBase.h"
 #include "Systems/VoiceCasting/Data/VoiceChantRulesDataAsset.h"
 #include "Systems/VoiceCasting/Data/VoiceSpellDefinitionDataAsset.h"
@@ -19,7 +20,7 @@
 
 namespace
 {
-	constexpr int32 MaxCustomIncantationChars = 128;
+	constexpr int32 MaxCustomIncantationChars = 512;
 
 	double GetSyncedWorldTimeSeconds(const UWorld* World)
 	{
@@ -52,6 +53,19 @@ void UVoiceCastingComponent::BeginPlay()
 			if (AScrubbyPlayerBase* PlayerOwner = Cast<AScrubbyPlayerBase>(GetOwner()))
 			{
 				PlayerOwner->OnRagdollStateChanged.AddUniqueDynamic(this, &UVoiceCastingComponent::HandleOwnerRagdollChanged);
+			}
+		}
+
+		if (bAutoEquipDefaultSpell && EquippedSpellIds.IsEmpty())
+		{
+			for (const TObjectPtr<UVoiceSpellDefinitionDataAsset>& SpellDef : SpellLibrary)
+			{
+				if (SpellDef && !SpellDef->SpellId.IsNone())
+				{
+					EquippedSpellIds.Add(SpellDef->SpellId);
+					ActiveEquippedSlotIndex = 0;
+					break;
+				}
 			}
 		}
 	}
@@ -112,6 +126,9 @@ void UVoiceCastingComponent::GetLifetimeReplicatedProps(TArray<FLifetimeProperty
 	DOREPLIFETIME_CONDITION(UVoiceCastingComponent, ReplicatedChantState, COND_None);
 	DOREPLIFETIME_CONDITION(UVoiceCastingComponent, CustomIncantations, COND_None);
 	DOREPLIFETIME_CONDITION(UVoiceCastingComponent, CooldownEndServerTime, COND_OwnerOnly);
+	DOREPLIFETIME_CONDITION(UVoiceCastingComponent, HoarseEndServerTime, COND_OwnerOnly);
+	DOREPLIFETIME_CONDITION(UVoiceCastingComponent, EquippedSpellIds, COND_None);
+	DOREPLIFETIME_CONDITION(UVoiceCastingComponent, ActiveEquippedSlotIndex, COND_None);
 }
 
 bool UVoiceCastingComponent::IsOwnerLocallyControlled() const
@@ -130,6 +147,141 @@ float UVoiceCastingComponent::GetRemainingCooldownSeconds() const
 		return FMath::Max(0.0f, CooldownEndServerTime - static_cast<float>(GetSyncedWorldTimeSeconds(World)));
 	}
 	return 0.0f;
+}
+
+bool UVoiceCastingComponent::IsHoarse() const
+{
+	return GetRemainingHoarseSeconds() > 0.0f;
+}
+
+float UVoiceCastingComponent::GetRemainingHoarseSeconds() const
+{
+	if (const UWorld* World = GetWorld())
+	{
+		return FMath::Max(0.0f, HoarseEndServerTime - static_cast<float>(GetSyncedWorldTimeSeconds(World)));
+	}
+	return 0.0f;
+}
+
+bool UVoiceCastingComponent::IsActivelyChanting() const
+{
+	return ReplicatedChantState.Phase == EVoiceChantPhase::Chanting || ReplicatedChantState.Phase == EVoiceChantPhase::Casting;
+}
+
+int32 UVoiceCastingComponent::EstimateSyllableCount(const FString& Text, FName LanguageCode)
+{
+	const FString Trimmed = Text.TrimStartAndEnd();
+	if (Trimmed.IsEmpty())
+	{
+		return 0;
+	}
+
+	const FString LangLower = LanguageCode.ToString().ToLower();
+	if (LangLower == TEXT("ja"))
+	{
+		// Count non-whitespace Japanese characters (excluding small yoon/sokuon kana).
+		int32 KanaCount = 0;
+		for (TCHAR Ch : Trimmed)
+		{
+			if (FChar::IsWhitespace(Ch))
+			{
+				continue;
+			}
+			const bool bSmallKana = (Ch == 0x3083 || Ch == 0x3085 || Ch == 0x3087 || Ch == 0x3063
+				|| Ch == 0x30E3 || Ch == 0x30E5 || Ch == 0x30E7 || Ch == 0x30C3
+				|| Ch == 0x3041 || Ch == 0x3043 || Ch == 0x3045 || Ch == 0x3047 || Ch == 0x3049
+				|| Ch == 0x30A1 || Ch == 0x30A3 || Ch == 0x30A5 || Ch == 0x30A7 || Ch == 0x30A9);
+			if (!bSmallKana)
+			{
+				++KanaCount;
+			}
+		}
+		return FMath::Max(1, KanaCount);
+	}
+
+	int32 TotalSyllables = 0;
+	TArray<FString> Words;
+	Trimmed.ParseIntoArrayWS(Words);
+
+	for (const FString& Word : Words)
+	{
+		bool bHasThai = false;
+		bool bHasLatin = false;
+		int32 ThaiConsonants = 0;
+		int32 ThaiVowels = 0;
+
+		for (TCHAR Ch : Word)
+		{
+			if (Ch >= 0x0E01 && Ch <= 0x0E2E)
+			{
+				bHasThai = true;
+				++ThaiConsonants;
+			}
+			else if ((Ch >= 0x0E30 && Ch <= 0x0E3A) || (Ch >= 0x0E40 && Ch <= 0x0E45))
+			{
+				bHasThai = true;
+				++ThaiVowels;
+			}
+			else if ((Ch >= TEXT('A') && Ch <= TEXT('Z')) || (Ch >= TEXT('a') && Ch <= TEXT('z')))
+			{
+				bHasLatin = true;
+			}
+		}
+
+		if (bHasThai)
+		{
+			TotalSyllables += FMath::Max(1, (ThaiVowels > 0) ? ThaiVowels : FMath::DivideAndRoundUp(ThaiConsonants, 2));
+		}
+
+		if (bHasLatin)
+		{
+			int32 LatinSyllables = 0;
+			bool bPrevVowel = false;
+			for (TCHAR Ch : Word.ToLower())
+			{
+				const bool bIsVowel = (Ch == TEXT('a') || Ch == TEXT('e') || Ch == TEXT('i') || Ch == TEXT('o') || Ch == TEXT('u') || Ch == TEXT('y'));
+				if (bIsVowel && !bPrevVowel)
+				{
+					++LatinSyllables;
+				}
+				bPrevVowel = bIsVowel;
+			}
+			if (Word.EndsWith(TEXT("e"), ESearchCase::IgnoreCase) && LatinSyllables > 1)
+			{
+				--LatinSyllables;
+			}
+			TotalSyllables += FMath::Max(1, LatinSyllables);
+		}
+
+		if (!bHasThai && !bHasLatin)
+		{
+			++TotalSyllables;
+		}
+	}
+
+	return FMath::Max(1, TotalSyllables);
+}
+
+void UVoiceCastingComponent::NotifyChantFeedback(EVoiceChantFeedbackReason Reason)
+{
+	if (GetOwnerRole() != ROLE_Authority)
+	{
+		return;
+	}
+
+	if (IsOwnerLocallyControlled())
+	{
+		OnVoiceFeedbackChanged.Broadcast(Reason);
+	}
+	else
+	{
+		Client_NotifyChantFeedback(Reason);
+	}
+}
+
+void UVoiceCastingComponent::Client_NotifyChantFeedback_Implementation(EVoiceChantFeedbackReason Reason)
+{
+	OnVoiceFeedbackChanged.Broadcast(Reason);
 }
 
 UVoiceSpellDefinitionDataAsset* UVoiceCastingComponent::FindSpellDefinition(FName SpellId) const
@@ -161,7 +313,7 @@ bool UVoiceCastingComponent::GetEffectiveIncantation(FName SpellId, FName Langua
 	OutText.Reset();
 	OutReadingHint.Reset();
 
-	const FName TargetLang = LanguageCode.IsNone() ? DefaultLanguageCode : LanguageCode;
+	const FName TargetLang = ResolveEffectiveLanguageCode(LanguageCode);
 	for (const FVoiceCustomIncantationEntry& Entry : CustomIncantations)
 	{
 		if (Entry.SpellId == SpellId && !Entry.CustomText.IsEmpty())
@@ -204,9 +356,40 @@ bool UVoiceCastingComponent::IsLocalStreamerSafeModeActive() const
 	return false;
 }
 
+FName UVoiceCastingComponent::GetActiveLanguageCode() const
+{
+	if (IsOwnerLocallyControlled())
+	{
+		if (const UWorld* World = GetWorld())
+		{
+			if (const UGameInstance* GI = World->GetGameInstance())
+			{
+				if (const UVoiceRecognizerSubsystem* Subsystem = GI->GetSubsystem<UVoiceRecognizerSubsystem>())
+				{
+					const FName Preferred = Subsystem->GetPreferredLanguageCode();
+					if (!Preferred.IsNone())
+					{
+						return Preferred;
+					}
+				}
+			}
+		}
+	}
+	return DefaultLanguageCode;
+}
+
+FName UVoiceCastingComponent::ResolveEffectiveLanguageCode(FName LanguageCodeOverride) const
+{
+	if (!LanguageCodeOverride.IsNone())
+	{
+		return FName(*LanguageCodeOverride.ToString().ToLower());
+	}
+	return GetActiveLanguageCode();
+}
+
 FString UVoiceCastingComponent::GetDefaultPresetDisplayText(FName SpellId, FName LanguageCode) const
 {
-	const FName TargetLang = LanguageCode.IsNone() ? DefaultLanguageCode : LanguageCode;
+	const FName TargetLang = ResolveEffectiveLanguageCode(LanguageCode);
 	if (const UVoiceSpellDefinitionDataAsset* Spell = FindSpellDefinition(SpellId))
 	{
 		FVoiceIncantationPreset Preset;
@@ -224,7 +407,7 @@ FString UVoiceCastingComponent::GetDefaultPresetDisplayText(FName SpellId, FName
 
 FString UVoiceCastingComponent::GetDisplayIncantationForUI(FName SpellId, FName LanguageCodeOverride) const
 {
-	const FName EffectiveLang = LanguageCodeOverride.IsNone() ? DefaultLanguageCode : LanguageCodeOverride;
+	const FName EffectiveLang = ResolveEffectiveLanguageCode(LanguageCodeOverride);
 	if (!IsOwnerLocallyControlled() && IsLocalStreamerSafeModeActive())
 	{
 		return GetDefaultPresetDisplayText(SpellId, EffectiveLang);
@@ -271,6 +454,12 @@ bool UVoiceCastingComponent::ValidateAndBeginLocalSession(
 		return false;
 	}
 
+	if (IsHoarse())
+	{
+		OnVoiceFeedbackChanged.Broadcast(EVoiceChantFeedbackReason::Hoarse);
+		return false;
+	}
+
 	if (GetRemainingCooldownSeconds() > 0.0f)
 	{
 		return false;
@@ -291,7 +480,7 @@ bool UVoiceCastingComponent::ValidateAndBeginLocalSession(
 		return false;
 	}
 
-	OutEffectiveLang = LanguageCodeOverride.IsNone() ? DefaultLanguageCode : LanguageCodeOverride;
+	OutEffectiveLang = ResolveEffectiveLanguageCode(LanguageCodeOverride);
 	if (!GetEffectiveIncantation(SpellId, OutEffectiveLang, OutIncantationText, OutReadingHint))
 	{
 		UE_LOG(LogScrubbyVoiceCasting, Warning, TEXT("Chant rejected: No incantation text found for SpellId '%s' (%s)."),
@@ -299,12 +488,22 @@ bool UVoiceCastingComponent::ValidateAndBeginLocalSession(
 		return false;
 	}
 
+	const int32 MaxLines = FMath::Clamp(Spell->MaxLineCount, 1, 8);
+	OutIncantationText = ClampAndBuildLines(
+		OutIncantationText,
+		MaxLines,
+		OutEffectiveLang.ToString(),
+		ActiveLocalLines,
+		ActiveLocalLineEndTokenIndices);
+
 	OutRules = GetEffectiveRules(SpellId);
 	const FVoiceChantMatchConfig MatchCfg = OutRules ? OutRules->MatchConfig : FVoiceChantMatchConfig();
 
 	LocalTracker.StartChant(OutIncantationText, OutEffectiveLang.ToString(), MatchCfg, OutReadingHint);
 	if (!LocalTracker.IsActive())
 	{
+		ActiveLocalLines.Reset();
+		ActiveLocalLineEndTokenIndices.Reset();
 		return false;
 	}
 
@@ -331,6 +530,13 @@ bool UVoiceCastingComponent::ValidateAndBeginLocalSession(
 	}
 
 	OnChantStarted.Broadcast(SpellId, DisplayTokens, OutEffectiveLang);
+
+	ActiveLocalLineIndex = 0;
+	LastBroadcastChantTier = -1;
+	LastBroadcastActiveLineTokensIndex = INDEX_NONE;
+	LastBroadcastActiveLineStates.Reset();
+	UpdateLocalChantLineProgress(true);
+
 	Server_StartChant(SpellId, ActiveLocalSessionId, OutEffectiveLang, InputMode);
 	return true;
 }
@@ -359,6 +565,239 @@ bool UVoiceCastingComponent::BeginChant(FName SpellId, FName LanguageCodeOverrid
 	}
 
 	return true;
+}
+
+bool UVoiceCastingComponent::BeginActiveSpellChant(FName LanguageCodeOverride)
+{
+	const FName ActiveSpell = GetActiveEquippedSpellId();
+	if (ActiveSpell.IsNone())
+	{
+		return false;
+	}
+	return BeginChant(ActiveSpell, LanguageCodeOverride);
+}
+
+TArray<UVoiceSpellDefinitionDataAsset*> UVoiceCastingComponent::GetAllAvailableSpells() const
+{
+	TArray<UVoiceSpellDefinitionDataAsset*> Result;
+	Result.Reserve(SpellLibrary.Num());
+	for (const TObjectPtr<UVoiceSpellDefinitionDataAsset>& SpellDef : SpellLibrary)
+	{
+		if (SpellDef)
+		{
+			Result.Add(SpellDef.Get());
+		}
+	}
+	return Result;
+}
+
+FName UVoiceCastingComponent::GetActiveEquippedSpellId() const
+{
+	if (EquippedSpellIds.IsValidIndex(ActiveEquippedSlotIndex))
+	{
+		return EquippedSpellIds[ActiveEquippedSlotIndex];
+	}
+	if (EquippedSpellIds.Num() > 0)
+	{
+		return EquippedSpellIds[0];
+	}
+	return NAME_None;
+}
+
+UVoiceSpellDefinitionDataAsset* UVoiceCastingComponent::GetActiveEquippedSpellDefinition() const
+{
+	const FName ActiveId = GetActiveEquippedSpellId();
+	return ActiveId.IsNone() ? nullptr : FindSpellDefinition(ActiveId);
+}
+
+bool UVoiceCastingComponent::IsSpellEquipped(FName SpellId) const
+{
+	return !SpellId.IsNone() && EquippedSpellIds.Contains(SpellId);
+}
+
+int32 UVoiceCastingComponent::GetEquippedSlotIndexForSpell(FName SpellId) const
+{
+	return SpellId.IsNone() ? INDEX_NONE : EquippedSpellIds.Find(SpellId);
+}
+
+bool UVoiceCastingComponent::EquipSpell(FName SpellId, int32 TargetSlotIndex)
+{
+	if ((!IsOwnerLocallyControlled() && GetOwnerRole() != ROLE_Authority) || bLocalChantActive || SpellId.IsNone())
+	{
+		return false;
+	}
+
+	if (!FindSpellDefinition(SpellId))
+	{
+		UE_LOG(LogScrubbyVoiceCasting, Warning, TEXT("EquipSpell rejected: '%s' not found in SpellLibrary."), *SpellId.ToString());
+		return false;
+	}
+
+	const int32 MaxSlots = FMath::Max(1, MaxEquippedSkills);
+	TArray<FName> NextEquipped = EquippedSpellIds;
+	int32 NextActiveSlot = ActiveEquippedSlotIndex;
+
+	const int32 ExistingIdx = NextEquipped.Find(SpellId);
+	if (ExistingIdx != INDEX_NONE)
+	{
+		if (TargetSlotIndex >= 0 && TargetSlotIndex < NextEquipped.Num() && TargetSlotIndex != ExistingIdx)
+		{
+			NextEquipped.Swap(ExistingIdx, TargetSlotIndex);
+			NextActiveSlot = TargetSlotIndex;
+		}
+		else
+		{
+			NextActiveSlot = ExistingIdx;
+		}
+	}
+	else if (TargetSlotIndex >= 0 && TargetSlotIndex < NextEquipped.Num())
+	{
+		NextEquipped[TargetSlotIndex] = SpellId;
+		NextActiveSlot = TargetSlotIndex;
+	}
+	else if (NextEquipped.Num() < MaxSlots)
+	{
+		NextEquipped.Add(SpellId);
+		NextActiveSlot = NextEquipped.Num() - 1;
+	}
+	else
+	{
+		const int32 ReplaceIdx = FMath::Clamp(ActiveEquippedSlotIndex, 0, MaxSlots - 1);
+		if (NextEquipped.IsValidIndex(ReplaceIdx))
+		{
+			NextEquipped[ReplaceIdx] = SpellId;
+			NextActiveSlot = ReplaceIdx;
+		}
+		else
+		{
+			NextEquipped.SetNum(1);
+			NextEquipped[0] = SpellId;
+			NextActiveSlot = 0;
+		}
+	}
+
+	if (NextEquipped.Num() > MaxSlots)
+	{
+		NextEquipped.SetNum(MaxSlots);
+	}
+	NextActiveSlot = NextEquipped.Num() > 0 ? FMath::Clamp(NextActiveSlot, 0, NextEquipped.Num() - 1) : 0;
+
+	if (IsOwnerLocallyControlled())
+	{
+		if (const UWorld* World = GetWorld())
+		{
+			if (const UGameInstance* GI = World->GetGameInstance())
+			{
+				if (UVoiceRecognizerSubsystem* Subsystem = GI->GetSubsystem<UVoiceRecognizerSubsystem>())
+				{
+					Subsystem->SaveEquippedSpells(NextEquipped, NextActiveSlot);
+				}
+			}
+		}
+	}
+
+	if (GetOwnerRole() < ROLE_Authority)
+	{
+		EquippedSpellIds = NextEquipped;
+		ActiveEquippedSlotIndex = NextActiveSlot;
+		OnEquippedSpellsChanged.Broadcast(EquippedSpellIds, ActiveEquippedSlotIndex);
+		OnActiveSpellChanged.Broadcast(ActiveEquippedSlotIndex, GetActiveEquippedSpellId(), GetActiveEquippedSpellDefinition());
+	}
+
+	Server_SetEquippedSpells(NextEquipped, NextActiveSlot);
+	return true;
+}
+
+bool UVoiceCastingComponent::UnequipSpell(FName SpellId)
+{
+	if ((!IsOwnerLocallyControlled() && GetOwnerRole() != ROLE_Authority) || bLocalChantActive || SpellId.IsNone())
+	{
+		return false;
+	}
+
+	const int32 RemoveIdx = EquippedSpellIds.Find(SpellId);
+	if (RemoveIdx == INDEX_NONE)
+	{
+		return false;
+	}
+
+	TArray<FName> NextEquipped = EquippedSpellIds;
+	NextEquipped.RemoveAt(RemoveIdx);
+	const int32 NextActiveSlot = NextEquipped.Num() > 0
+		? FMath::Clamp(ActiveEquippedSlotIndex >= NextEquipped.Num() ? NextEquipped.Num() - 1 : ActiveEquippedSlotIndex, 0, NextEquipped.Num() - 1)
+		: 0;
+
+	if (IsOwnerLocallyControlled())
+	{
+		if (const UWorld* World = GetWorld())
+		{
+			if (const UGameInstance* GI = World->GetGameInstance())
+			{
+				if (UVoiceRecognizerSubsystem* Subsystem = GI->GetSubsystem<UVoiceRecognizerSubsystem>())
+				{
+					Subsystem->SaveEquippedSpells(NextEquipped, NextActiveSlot);
+				}
+			}
+		}
+	}
+
+	if (GetOwnerRole() < ROLE_Authority)
+	{
+		EquippedSpellIds = NextEquipped;
+		ActiveEquippedSlotIndex = NextActiveSlot;
+		OnEquippedSpellsChanged.Broadcast(EquippedSpellIds, ActiveEquippedSlotIndex);
+		OnActiveSpellChanged.Broadcast(ActiveEquippedSlotIndex, GetActiveEquippedSpellId(), GetActiveEquippedSpellDefinition());
+	}
+
+	Server_SetEquippedSpells(NextEquipped, NextActiveSlot);
+	return true;
+}
+
+bool UVoiceCastingComponent::SelectEquippedSpellSlot(int32 SlotIndex)
+{
+	if (!IsOwnerLocallyControlled() || bLocalChantActive || !EquippedSpellIds.IsValidIndex(SlotIndex))
+	{
+		return false;
+	}
+
+	if (ActiveEquippedSlotIndex == SlotIndex)
+	{
+		return true;
+	}
+
+	if (const UWorld* World = GetWorld())
+	{
+		if (const UGameInstance* GI = World->GetGameInstance())
+		{
+			if (UVoiceRecognizerSubsystem* Subsystem = GI->GetSubsystem<UVoiceRecognizerSubsystem>())
+			{
+				Subsystem->SaveEquippedSpells(EquippedSpellIds, SlotIndex);
+			}
+		}
+	}
+
+	if (GetOwnerRole() < ROLE_Authority)
+	{
+		ActiveEquippedSlotIndex = SlotIndex;
+		OnEquippedSpellsChanged.Broadcast(EquippedSpellIds, ActiveEquippedSlotIndex);
+		OnActiveSpellChanged.Broadcast(ActiveEquippedSlotIndex, GetActiveEquippedSpellId(), GetActiveEquippedSpellDefinition());
+	}
+
+	Server_SetActiveSpellSlot(SlotIndex);
+	return true;
+}
+
+bool UVoiceCastingComponent::CycleEquippedSpell(int32 Direction)
+{
+	if (!IsOwnerLocallyControlled() || bLocalChantActive || EquippedSpellIds.Num() <= 1)
+	{
+		return false;
+	}
+
+	const int32 Step = (Direction >= 0) ? 1 : -1;
+	const int32 Count = EquippedSpellIds.Num();
+	const int32 NextIdx = ((ActiveEquippedSlotIndex + Step) % Count + Count) % Count;
+	return SelectEquippedSpellSlot(NextIdx);
 }
 
 bool UVoiceCastingComponent::BeginNoMicHoldCast(FName SpellId, FName LanguageCodeOverride)
@@ -494,6 +933,7 @@ void UVoiceCastingComponent::ProcessTrackerEvents(const TArray<FVoiceChantTracke
 		}
 		else if (bAutoResolveIfTerminated && (Ev.EventType == EVoiceChantEventType::ChantCompleted || Ev.EventType == EVoiceChantEventType::ChantFizzled))
 		{
+			UpdateLocalChantLineProgress(false);
 			if (UVoiceRecognizerSubsystem* Subsystem = BoundRecognizerSubsystem.Get())
 			{
 				if (Subsystem->IsListening())
@@ -504,6 +944,11 @@ void UVoiceCastingComponent::ProcessTrackerEvents(const TArray<FVoiceChantTracke
 			FinishLocalChantSession(true, Ev.bSucceeded);
 			return;
 		}
+	}
+
+	if (bLocalChantActive)
+	{
+		UpdateLocalChantLineProgress(false);
 	}
 }
 
@@ -584,7 +1029,7 @@ void UVoiceCastingComponent::SetCustomIncantation(const FVoiceCustomIncantationE
 	CleanEntry.ReadingHint = SanitizeIncantationText(Entry.ReadingHint).Left(MaxCustomIncantationChars);
 	if (CleanEntry.LanguageCode.IsNone())
 	{
-		CleanEntry.LanguageCode = DefaultLanguageCode;
+		CleanEntry.LanguageCode = GetActiveLanguageCode();
 	}
 
 	if (UWorld* World = GetWorld())
@@ -599,6 +1044,437 @@ void UVoiceCastingComponent::SetCustomIncantation(const FVoiceCustomIncantationE
 	}
 
 	Server_SetCustomIncantation(CleanEntry);
+}
+
+void UVoiceCastingComponent::SetCustomIncantationLines(FName SpellId, const TArray<FString>& Lines, FName LanguageCodeOverride, const FString& ReadingHint)
+{
+	const UVoiceSpellDefinitionDataAsset* Spell = FindSpellDefinition(SpellId);
+	const int32 MaxLines = Spell ? FMath::Clamp(Spell->MaxLineCount, 1, 8) : 8;
+
+	TArray<FString> CappedLines;
+	for (const FString& RawLine : Lines)
+	{
+		const FString Trimmed = RawLine.TrimStartAndEnd();
+		if (!Trimmed.IsEmpty())
+		{
+			CappedLines.Add(Trimmed);
+			if (CappedLines.Num() >= MaxLines)
+			{
+				break;
+			}
+		}
+	}
+
+	FVoiceCustomIncantationEntry Entry;
+	Entry.SpellId = SpellId;
+	Entry.CustomText = JoinIncantationLines(CappedLines);
+	Entry.ReadingHint = ReadingHint;
+	Entry.LanguageCode = ResolveEffectiveLanguageCode(LanguageCodeOverride);
+	SetCustomIncantation(Entry);
+}
+
+TArray<FString> UVoiceCastingComponent::SplitIncantationIntoLines(const FString& IncantationText)
+{
+	FString Normalized = IncantationText;
+	Normalized.ReplaceInline(TEXT("\r\n"), TEXT("\n"));
+	Normalized.ReplaceInline(TEXT("\r"), TEXT("\n"));
+
+	TArray<FString> RawLines;
+	Normalized.ParseIntoArray(RawLines, TEXT("\n"), false);
+
+	TArray<FString> CleanLines;
+	CleanLines.Reserve(RawLines.Num());
+	for (FString Line : RawLines)
+	{
+		Line.TrimStartAndEndInline();
+		if (!Line.IsEmpty())
+		{
+			CleanLines.Add(MoveTemp(Line));
+		}
+	}
+	return CleanLines;
+}
+
+FString UVoiceCastingComponent::JoinIncantationLines(const TArray<FString>& Lines)
+{
+	TArray<FString> CleanLines;
+	CleanLines.Reserve(Lines.Num());
+	for (FString Line : Lines)
+	{
+		Line.TrimStartAndEndInline();
+		if (!Line.IsEmpty())
+		{
+			CleanLines.Add(MoveTemp(Line));
+		}
+	}
+	return FString::Join(CleanLines, TEXT("\n"));
+}
+
+TArray<FString> UVoiceCastingComponent::GetIncantationLinesForUI(FName SpellId, FName LanguageCodeOverride) const
+{
+	return SplitIncantationIntoLines(GetDisplayIncantationForUI(SpellId, LanguageCodeOverride));
+}
+
+void UVoiceCastingComponent::GetActiveChantLineInfo(int32& OutCurrentLineIndex, int32& OutTotalLines, FString& OutCurrentLineText, FString& OutNextLineText) const
+{
+	OutTotalLines = ActiveLocalLines.Num();
+	if (!bLocalChantActive || OutTotalLines == 0)
+	{
+		OutCurrentLineIndex = 0;
+		OutCurrentLineText.Reset();
+		OutNextLineText.Reset();
+		return;
+	}
+
+	OutCurrentLineIndex = FMath::Clamp(ActiveLocalLineIndex, 0, OutTotalLines - 1);
+	OutCurrentLineText = ActiveLocalLines[OutCurrentLineIndex];
+	OutNextLineText = ActiveLocalLines.IsValidIndex(OutCurrentLineIndex + 1) ? ActiveLocalLines[OutCurrentLineIndex + 1] : FString();
+}
+
+int32 UVoiceCastingComponent::ComputeCurrentMatchedSyllables() const
+{
+	if (!bLocalChantActive)
+	{
+		return 0;
+	}
+
+	FString MatchedText;
+	for (const FVoiceChantToken& Tok : LocalTracker.GetTokens())
+	{
+		if (Tok.State == EVoiceTokenState::Correct)
+		{
+			if (!MatchedText.IsEmpty())
+			{
+				MatchedText.AppendChar(TEXT(' '));
+			}
+			MatchedText.Append(Tok.DisplayText);
+		}
+	}
+
+	return EstimateSyllableCount(MatchedText, ActiveLocalLanguage);
+}
+
+FString UVoiceCastingComponent::ClampAndBuildLines(
+	const FString& InText,
+	int32 MaxLines,
+	const FString& LangStr,
+	TArray<FString>& OutLines,
+	TArray<int32>& OutEndTokenIndices)
+{
+	OutLines = SplitIncantationIntoLines(InText);
+	const int32 SafeMaxLines = FMath::Clamp(MaxLines, 1, 8);
+	if (OutLines.Num() > SafeMaxLines)
+	{
+		OutLines.SetNum(SafeMaxLines);
+	}
+
+	OutEndTokenIndices.Reset();
+	int32 CumulativeTokens = 0;
+	for (const FString& Line : OutLines)
+	{
+		const TArray<FVoiceChantToken> LineTokens = FVoiceTextNormalizer::TokenizeIncantation(Line, LangStr, TEXT(""));
+		CumulativeTokens += LineTokens.Num();
+		OutEndTokenIndices.Add(CumulativeTokens);
+	}
+
+	return JoinIncantationLines(OutLines);
+}
+
+int32 UVoiceCastingComponent::EvaluateCleanLinesCompleted(
+	const TArray<FString>& Lines,
+	const TArray<int32>& LineEndTokenIndices,
+	const TArray<FVoiceChantToken>& Tokens,
+	const TArray<uint8>* ServerFlagsOrNull,
+	FName LanguageCode,
+	int32 MaxMistakesPerLine,
+	int32 MinSyllablesPerLine,
+	int32 MinWordsPerLine,
+	bool bSoftenShortFillers)
+{
+	if (Lines.IsEmpty() || LineEndTokenIndices.Num() != Lines.Num() || Tokens.IsEmpty())
+	{
+		return 0;
+	}
+
+	const int32 FlagCount = ServerFlagsOrNull ? ServerFlagsOrNull->Num() : Tokens.Num();
+	int32 LastMatchedIdx = INDEX_NONE;
+	for (int32 i = FMath::Min(Tokens.Num(), FlagCount) - 1; i >= 0; --i)
+	{
+		const bool bMatched = ServerFlagsOrNull
+			? ((*ServerFlagsOrNull)[i] == 1)
+			: (Tokens[i].State == EVoiceTokenState::Correct);
+		if (bMatched)
+		{
+			LastMatchedIdx = i;
+			break;
+		}
+	}
+
+	if (LastMatchedIdx == INDEX_NONE)
+	{
+		return 0;
+	}
+
+	const FString LangStr = LanguageCode.ToString();
+	int32 CleanLines = 0;
+	for (int32 LineIdx = 0; LineIdx < Lines.Num(); ++LineIdx)
+	{
+		const int32 LineStart = (LineIdx > 0) ? LineEndTokenIndices[LineIdx - 1] : 0;
+		const int32 LineEnd = FMath::Min(LineEndTokenIndices[LineIdx], FMath::Min(Tokens.Num(), FlagCount));
+		const int32 LineTokenCount = LineEnd - LineStart;
+		if (LineTokenCount <= 0)
+		{
+			continue;
+		}
+
+		int32 LineMatchedTokens = 0;
+		int32 LineMistakes = 0;
+		FString LineMatchedText;
+
+		for (int32 TokIdx = LineStart; TokIdx < LineEnd; ++TokIdx)
+		{
+			const bool bIsMatched = ServerFlagsOrNull
+				? ((*ServerFlagsOrNull)[TokIdx] == 1)
+				: (Tokens[TokIdx].State == EVoiceTokenState::Correct);
+			const bool bIsWrong = ServerFlagsOrNull
+				? ((*ServerFlagsOrNull)[TokIdx] == 2)
+				: (Tokens[TokIdx].State == EVoiceTokenState::Wrong);
+
+			if (bIsMatched)
+			{
+				++LineMatchedTokens;
+				if (!LineMatchedText.IsEmpty())
+				{
+					LineMatchedText.AppendChar(TEXT(' '));
+				}
+				LineMatchedText.Append(Tokens[TokIdx].DisplayText);
+			}
+			else if (bIsWrong && TokIdx < LastMatchedIdx)
+			{
+				const bool bSoftFiller = bSoftenShortFillers
+					&& FVoiceTextNormalizer::IsShortFillerToken(Tokens[TokIdx].NormalizedText, LangStr);
+				if (!bSoftFiller)
+				{
+					++LineMistakes;
+				}
+			}
+		}
+
+		const int32 LineSyllables = EstimateSyllableCount(LineMatchedText, LanguageCode);
+		const bool bSingleLineOneWordFallback = (Lines.Num() == 1 && LineIdx == 0 && LineTokenCount == 1 && LineMatchedTokens == 1 && LineSyllables >= 2);
+		const bool bEnoughWords = bSingleLineOneWordFallback || (LineMatchedTokens >= MinWordsPerLine && (LineMatchedTokens * 2) >= LineTokenCount);
+		const bool bEnoughSyllables = (LineSyllables >= MinSyllablesPerLine) || bSingleLineOneWordFallback;
+		if (bEnoughWords && bEnoughSyllables && LineMistakes <= MaxMistakesPerLine)
+		{
+			++CleanLines;
+		}
+	}
+
+	return CleanLines;
+}
+
+int32 UVoiceCastingComponent::GetCurrentCleanLinesCompleted() const
+{
+	if (!bLocalChantActive)
+	{
+		return 0;
+	}
+
+	const UVoiceChantRulesDataAsset* Rules = GetEffectiveRules(ActiveLocalSpellId);
+	const int32 MaxMistakesPerLine = Rules ? Rules->MaxMistakesPerLine : 2;
+	const int32 MinSyllablesPerLine = Rules ? Rules->MinSyllablesPerLine : 3;
+	const int32 MinWordsPerLine = Rules ? Rules->MinWordsPerLine : 2;
+	const bool bSoftenFillers = Rules ? Rules->MatchConfig.bSoftenShortFillerFailures : true;
+
+	return EvaluateCleanLinesCompleted(
+		ActiveLocalLines,
+		ActiveLocalLineEndTokenIndices,
+		LocalTracker.GetTokens(),
+		nullptr,
+		ActiveLocalLanguage,
+		MaxMistakesPerLine,
+		MinSyllablesPerLine,
+		MinWordsPerLine,
+		bSoftenFillers);
+}
+
+float UVoiceCastingComponent::GetCurrentLinePowerMultiplier() const
+{
+	if (!bLocalChantActive)
+	{
+		return 1.0f;
+	}
+
+	const UVoiceChantRulesDataAsset* Rules = GetEffectiveRules(ActiveLocalSpellId);
+	const float Step = Rules ? Rules->LinePowerMultiplierStep : 0.35f;
+	return 1.0f + (static_cast<float>(GetCurrentCleanLinesCompleted()) * Step);
+}
+
+int32 UVoiceCastingComponent::GetCurrentMatchedTier() const
+{
+	if (ComputeCurrentMatchedSyllables() < 2)
+	{
+		return 0;
+	}
+
+	const int32 CleanLines = GetCurrentCleanLinesCompleted();
+	if (CleanLines >= 7)
+	{
+		return 4;
+	}
+	if (CleanLines >= 5)
+	{
+		return 3;
+	}
+	if (CleanLines >= 3)
+	{
+		return 2;
+	}
+	return 1;
+}
+
+TArray<FVoiceChantToken> UVoiceCastingComponent::GetActiveLineTokens() const
+{
+	TArray<FVoiceChantToken> OutTokens;
+	if (!bLocalChantActive || !ActiveLocalLineEndTokenIndices.IsValidIndex(ActiveLocalLineIndex))
+	{
+		return OutTokens;
+	}
+
+	const TArray<FVoiceChantToken>& AllTokens = LocalTracker.GetTokens();
+	const int32 LineStart = (ActiveLocalLineIndex > 0) ? ActiveLocalLineEndTokenIndices[ActiveLocalLineIndex - 1] : 0;
+	const int32 LineEnd = FMath::Min(ActiveLocalLineEndTokenIndices[ActiveLocalLineIndex], AllTokens.Num());
+	if (LineEnd <= LineStart)
+	{
+		return OutTokens;
+	}
+
+	OutTokens.Reserve(LineEnd - LineStart);
+	for (int32 Idx = LineStart; Idx < LineEnd; ++Idx)
+	{
+		OutTokens.Add(AllTokens[Idx]);
+	}
+
+	const UVoiceRecognizerSubsystem* Subsystem = BoundRecognizerSubsystem.Get();
+	if (ActiveLocalInputMode == EVoiceCastInputMode::Voice
+		&& Subsystem
+		&& Subsystem->GetCurrentVADState() == EVoiceVADState::Speech)
+	{
+		bool bHasInProgress = false;
+		for (const FVoiceChantToken& Tok : OutTokens)
+		{
+			if (Tok.State == EVoiceTokenState::InProgress)
+			{
+				bHasInProgress = true;
+				break;
+			}
+		}
+
+		if (!bHasInProgress)
+		{
+			const int32 CommittedIdx = LocalTracker.GetCommittedTargetIndex();
+			for (FVoiceChantToken& Tok : OutTokens)
+			{
+				if (Tok.Index >= CommittedIdx && Tok.State == EVoiceTokenState::Pending)
+				{
+					Tok.State = EVoiceTokenState::InProgress;
+					break;
+				}
+			}
+		}
+	}
+
+	return OutTokens;
+}
+
+FLinearColor UVoiceCastingComponent::GetTokenStateColor(EVoiceTokenState State)
+{
+	switch (State)
+	{
+	case EVoiceTokenState::Correct:
+		return FLinearColor(0.20f, 0.92f, 0.35f, 1.0f);
+	case EVoiceTokenState::Wrong:
+		return FLinearColor(0.95f, 0.22f, 0.22f, 1.0f);
+	case EVoiceTokenState::InProgress:
+		return FLinearColor(1.00f, 0.85f, 0.25f, 1.0f);
+	case EVoiceTokenState::Pending:
+	default:
+		return FLinearColor(0.92f, 0.92f, 0.92f, 1.0f);
+	}
+}
+
+void UVoiceCastingComponent::UpdateLocalChantLineProgress(bool bForceBroadcast)
+{
+	if (!bLocalChantActive || ActiveLocalLines.IsEmpty())
+	{
+		return;
+	}
+
+	const int32 CommittedIdx = LocalTracker.GetCommittedTargetIndex();
+	int32 NewLineIdx = ActiveLocalLineIndex;
+	while (ActiveLocalLineEndTokenIndices.IsValidIndex(NewLineIdx)
+		&& NewLineIdx + 1 < ActiveLocalLines.Num())
+	{
+		const int32 LineStartToken = (NewLineIdx > 0) ? ActiveLocalLineEndTokenIndices[NewLineIdx - 1] : 0;
+		const int32 LineEndToken = ActiveLocalLineEndTokenIndices[NewLineIdx];
+		const int32 LineTokenCount = FMath::Max(1, LineEndToken - LineStartToken);
+		const int32 EffectivePreAdvance = FMath::Min(TeleprompterPreAdvanceTokens, FMath::Max(0, LineTokenCount - 1));
+		const int32 AdvanceThreshold = LineEndToken - EffectivePreAdvance;
+		if (CommittedIdx < AdvanceThreshold)
+		{
+			break;
+		}
+		++NewLineIdx;
+	}
+	NewLineIdx = FMath::Clamp(NewLineIdx, 0, ActiveLocalLines.Num() - 1);
+
+	const int32 CurrentTier = GetCurrentMatchedTier();
+	const bool bLineOrTierChanged = bForceBroadcast || NewLineIdx != ActiveLocalLineIndex || CurrentTier != LastBroadcastChantTier;
+	ActiveLocalLineIndex = NewLineIdx;
+	if (bLineOrTierChanged)
+	{
+		LastBroadcastChantTier = CurrentTier;
+
+		const FString CurrentLineText = ActiveLocalLines[ActiveLocalLineIndex];
+		const FString NextLineText = ActiveLocalLines.IsValidIndex(ActiveLocalLineIndex + 1) ? ActiveLocalLines[ActiveLocalLineIndex + 1] : FString();
+		UE_LOG(LogScrubbyVoiceCasting, Log, TEXT("[Teleprompter] Line %d/%d | Matched=%d/%d | CleanLines=%d | Mult=%.2fx | Tier=%d | Current='%s'"),
+			ActiveLocalLineIndex + 1,
+			ActiveLocalLines.Num(),
+			LocalTracker.GetMatchedCount(),
+			LocalTracker.GetTokens().Num(),
+			GetCurrentCleanLinesCompleted(),
+			GetCurrentLinePowerMultiplier(),
+			CurrentTier,
+			*CurrentLineText);
+		OnChantLineChanged.Broadcast(ActiveLocalLineIndex, ActiveLocalLines.Num(), CurrentLineText, NextLineText, CurrentTier);
+	}
+
+	const TArray<FVoiceChantToken> ActiveTokens = GetActiveLineTokens();
+	bool bTokensChanged = bForceBroadcast
+		|| (ActiveLocalLineIndex != LastBroadcastActiveLineTokensIndex)
+		|| (ActiveTokens.Num() != LastBroadcastActiveLineStates.Num());
+	if (!bTokensChanged)
+	{
+		for (int32 Idx = 0; Idx < ActiveTokens.Num(); ++Idx)
+		{
+			if (ActiveTokens[Idx].State != LastBroadcastActiveLineStates[Idx])
+			{
+				bTokensChanged = true;
+				break;
+			}
+		}
+	}
+
+	if (bTokensChanged)
+	{
+		LastBroadcastActiveLineTokensIndex = ActiveLocalLineIndex;
+		LastBroadcastActiveLineStates.Reset(ActiveTokens.Num());
+		for (const FVoiceChantToken& Tok : ActiveTokens)
+		{
+			LastBroadcastActiveLineStates.Add(Tok.State);
+		}
+		OnActiveLineTokensUpdated.Broadcast(ActiveLocalLineIndex, ActiveTokens);
+	}
 }
 
 void UVoiceCastingComponent::SyncSavedCustomIncantationsToServer()
@@ -632,6 +1508,38 @@ void UVoiceCastingComponent::SyncSavedCustomIncantationsToServer()
 						Server_SetCustomIncantation(Entry);
 					}
 				}
+
+				const TArray<FName>& SavedEquipped = Subsystem->GetSavedEquippedSpells();
+				TArray<FName> ValidEquipped;
+				const int32 MaxSlots = FMath::Max(1, MaxEquippedSkills);
+				for (const FName& Id : SavedEquipped)
+				{
+					if (ValidEquipped.Num() >= MaxSlots)
+					{
+						break;
+					}
+					if (!Id.IsNone() && FindSpellDefinition(Id))
+					{
+						ValidEquipped.AddUnique(Id);
+					}
+				}
+
+				if (ValidEquipped.Num() > 0)
+				{
+					const int32 ClampedSlot = FMath::Clamp(Subsystem->GetSavedActiveSpellSlotIndex(), 0, ValidEquipped.Num() - 1);
+					Server_SetEquippedSpells(ValidEquipped, ClampedSlot);
+				}
+				else if (bAutoEquipDefaultSpell && EquippedSpellIds.IsEmpty())
+				{
+					for (const TObjectPtr<UVoiceSpellDefinitionDataAsset>& SpellDef : SpellLibrary)
+					{
+						if (SpellDef && !SpellDef->SpellId.IsNone())
+						{
+							Server_SetEquippedSpells({ SpellDef->SpellId }, 0);
+							break;
+						}
+					}
+				}
 			}
 		}
 	}
@@ -656,7 +1564,7 @@ bool UVoiceCastingComponent::BeginCalibrateCustomIncantation(FName SpellId, cons
 		return false;
 	}
 
-	const FName EffectiveLang = LanguageCodeOverride.IsNone() ? DefaultLanguageCode : LanguageCodeOverride;
+	const FName EffectiveLang = ResolveEffectiveLanguageCode(LanguageCodeOverride);
 	bIsCalibrating = true;
 	bWaitingForCalibrationFlush = false;
 	bSaveCalibrationOnComplete = true;
@@ -754,6 +1662,7 @@ void UVoiceCastingComponent::BindToRecognizerSubsystem()
 				{
 					UnbindFromRecognizerSubsystem();
 					Subsystem->OnTranscriptReceived.AddUniqueDynamic(this, &UVoiceCastingComponent::HandleSubsystemTranscript);
+					Subsystem->OnVADStateChanged.AddUniqueDynamic(this, &UVoiceCastingComponent::HandleSubsystemVADChanged);
 					BoundRecognizerSubsystem = Subsystem;
 				}
 			}
@@ -766,8 +1675,17 @@ void UVoiceCastingComponent::UnbindFromRecognizerSubsystem()
 	if (UVoiceRecognizerSubsystem* Subsystem = BoundRecognizerSubsystem.Get())
 	{
 		Subsystem->OnTranscriptReceived.RemoveDynamic(this, &UVoiceCastingComponent::HandleSubsystemTranscript);
+		Subsystem->OnVADStateChanged.RemoveDynamic(this, &UVoiceCastingComponent::HandleSubsystemVADChanged);
 	}
 	BoundRecognizerSubsystem.Reset();
+}
+
+void UVoiceCastingComponent::HandleSubsystemVADChanged(EVoiceVADState NewState)
+{
+	if (bLocalChantActive)
+	{
+		UpdateLocalChantLineProgress(false);
+	}
 }
 
 void UVoiceCastingComponent::HandleSubsystemTranscript(const FVoiceTranscriptPacket& Packet)
@@ -794,12 +1712,13 @@ void UVoiceCastingComponent::HandleSubsystemTranscript(const FVoiceTranscriptPac
 	{
 		LocalPeakMicNormalized = FMath::Max(LocalPeakMicNormalized, Subsystem->GetCurrentMicLevelNormalized());
 
-		// Guard against initial_prompt echo when no actual VAD speech duration occurred.
-		if (!bProcessingMockTranscript)
+		// Guard against initial_prompt echo in silence before any speech begins; do not scale by MatchedCount
+		// because GetActiveUtteranceDurationSeconds() resets between breaths on long multi-line chants.
+		if (!bProcessingMockTranscript && LocalTracker.GetMatchedCount() == 0)
 		{
 			const UVoiceChantRulesDataAsset* Rules = GetEffectiveRules(ActiveLocalSpellId);
 			const float MinSpeechPerToken = Rules ? Rules->MinSpeechSecondsPerMatchedToken : 0.12f;
-			const float RequiredSec = FMath::Max(0.15f, (LocalTracker.GetMatchedCount() + 1) * MinSpeechPerToken);
+			const float RequiredSec = FMath::Max(0.15f, MinSpeechPerToken);
 			if (Subsystem->GetActiveUtteranceDurationSeconds() < RequiredSec)
 			{
 				if (bWaitingForFinalFlush && Packet.bIsFinal)
@@ -885,8 +1804,37 @@ void UVoiceCastingComponent::FinishCalibrationSession(bool bSuccess)
 	OnCalibrationCompleted.Broadcast(CalibrationSpellId, bSuccess, CalibrationCustomText, CapturedAlias);
 }
 
+bool UVoiceCastingComponent::EvaluateLocalEarlyReleaseEligibility() const
+{
+	if (!bLocalChantActive || ActiveLocalInputMode == EVoiceCastInputMode::NoMicHold)
+	{
+		return false;
+	}
+
+	const UVoiceChantRulesDataAsset* Rules = GetEffectiveRules(ActiveLocalSpellId);
+	const bool bAllowEarlyRelease = Rules ? Rules->bAllowEarlyReleaseCast : true;
+	const int32 MinSyllables = Rules ? Rules->MinEarlyReleaseSyllables : 2;
+
+	if (!bAllowEarlyRelease || LocalTracker.GetMatchedCount() <= 0)
+	{
+		return false;
+	}
+
+	// Forgiving soft-penalty rule: mistakes forfeit that line's multiplier bonus instead of fizzling the whole chant.
+	return ComputeCurrentMatchedSyllables() >= MinSyllables;
+}
+
 void UVoiceCastingComponent::FinishLocalChantSession(bool bSendCompletionToServer, bool bClientSucceeded)
 {
+	if (bSendCompletionToServer)
+	{
+		UpdateLocalChantLineProgress(false);
+	}
+
+	const bool bResolvedSuccess = bSendCompletionToServer
+		? (bClientSucceeded || EvaluateLocalEarlyReleaseEligibility())
+		: bClientSucceeded;
+
 	if (UWorld* World = GetWorld())
 	{
 		World->GetTimerManager().ClearTimer(LocalFlushTimeoutHandle);
@@ -902,12 +1850,18 @@ void UVoiceCastingComponent::FinishLocalChantSession(bool bSendCompletionToServe
 		const UVoiceChantRulesDataAsset* Rules = GetEffectiveRules(FinishedSpell);
 		const FVoiceChantMatchConfig MatchCfg = Rules ? Rules->MatchConfig : FVoiceChantMatchConfig();
 		LocalPower = FMath::Clamp(MatchCfg.BaseSpellPower, MatchCfg.MinSpellPower, MatchCfg.MaxSpellPower);
-		LocalAcc = bClientSucceeded ? 1.0f : 0.0f;
+		LocalAcc = bResolvedSuccess ? 1.0f : 0.0f;
 	}
 
 	bLocalChantActive = false;
 	bWaitingForFinalFlush = false;
 	ActiveLocalInputMode = EVoiceCastInputMode::Voice;
+	ActiveLocalLines.Reset();
+	ActiveLocalLineEndTokenIndices.Reset();
+	ActiveLocalLineIndex = 0;
+	LastBroadcastChantTier = 0;
+	LastBroadcastActiveLineTokensIndex = INDEX_NONE;
+	LastBroadcastActiveLineStates.Reset();
 	UnbindFromRecognizerSubsystem();
 
 	if (bSendCompletionToServer)
@@ -915,12 +1869,12 @@ void UVoiceCastingComponent::FinishLocalChantSession(bool bSendCompletionToServe
 		FVector Origin = FVector::ZeroVector;
 		FVector Dir = FVector::ForwardVector;
 		GetOwnerCastTransform(Origin, Dir);
-		Server_CompleteChant(FinishedSession, bClientSucceeded, Origin, Dir);
+		Server_CompleteChant(FinishedSession, bResolvedSuccess, Origin, Dir);
 
 		// Non-listen-server owning clients get immediate local completion feedback; listen-server owner gets it from ResolveServerChant.
 		if (GetOwnerRole() < ROLE_Authority)
 		{
-			OnChantCompleted.Broadcast(FinishedSpell, bClientSucceeded, LocalPower, LocalAcc);
+			OnChantCompleted.Broadcast(FinishedSpell, bResolvedSuccess, LocalPower, LocalAcc);
 		}
 	}
 	else if (GetOwnerRole() < ROLE_Authority)
@@ -988,6 +1942,77 @@ void UVoiceCastingComponent::OnRep_CooldownEnd()
 	// CooldownEndServerTime replicated to owning client; HUD can query GetRemainingCooldownSeconds().
 }
 
+void UVoiceCastingComponent::OnRep_HoarseEnd()
+{
+	if (IsOwnerLocallyControlled() && IsHoarse())
+	{
+		OnVoiceFeedbackChanged.Broadcast(EVoiceChantFeedbackReason::Hoarse);
+	}
+}
+
+void UVoiceCastingComponent::OnRep_EquippedSpells()
+{
+	OnEquippedSpellsChanged.Broadcast(EquippedSpellIds, ActiveEquippedSlotIndex);
+	OnActiveSpellChanged.Broadcast(ActiveEquippedSlotIndex, GetActiveEquippedSpellId(), GetActiveEquippedSpellDefinition());
+}
+
+void UVoiceCastingComponent::OnRep_ActiveSpellSlot()
+{
+	OnEquippedSpellsChanged.Broadcast(EquippedSpellIds, ActiveEquippedSlotIndex);
+	OnActiveSpellChanged.Broadcast(ActiveEquippedSlotIndex, GetActiveEquippedSpellId(), GetActiveEquippedSpellDefinition());
+}
+
+bool UVoiceCastingComponent::Server_SetEquippedSpells_Validate(const TArray<FName>& NewEquippedSpellIds, int32 NewActiveSlotIndex)
+{
+	return NewEquippedSpellIds.Num() <= 16 && NewActiveSlotIndex >= 0;
+}
+
+void UVoiceCastingComponent::Server_SetEquippedSpells_Implementation(const TArray<FName>& NewEquippedSpellIds, int32 NewActiveSlotIndex)
+{
+	const int32 MaxSlots = FMath::Max(1, MaxEquippedSkills);
+	TArray<FName> Sanitized;
+	Sanitized.Reserve(MaxSlots);
+	for (const FName& Id : NewEquippedSpellIds)
+	{
+		if (Sanitized.Num() >= MaxSlots)
+		{
+			break;
+		}
+		if (!Id.IsNone() && FindSpellDefinition(Id))
+		{
+			Sanitized.AddUnique(Id);
+		}
+	}
+
+	EquippedSpellIds = MoveTemp(Sanitized);
+	ActiveEquippedSlotIndex = EquippedSpellIds.Num() > 0
+		? FMath::Clamp(NewActiveSlotIndex, 0, EquippedSpellIds.Num() - 1)
+		: 0;
+
+	// Listen-server parity
+	OnRep_EquippedSpells();
+}
+
+bool UVoiceCastingComponent::Server_SetActiveSpellSlot_Validate(int32 NewActiveSlotIndex)
+{
+	return NewActiveSlotIndex >= 0 && NewActiveSlotIndex < 16;
+}
+
+void UVoiceCastingComponent::Server_SetActiveSpellSlot_Implementation(int32 NewActiveSlotIndex)
+{
+	if (EquippedSpellIds.IsEmpty())
+	{
+		ActiveEquippedSlotIndex = 0;
+	}
+	else
+	{
+		ActiveEquippedSlotIndex = FMath::Clamp(NewActiveSlotIndex, 0, EquippedSpellIds.Num() - 1);
+	}
+
+	// Listen-server parity
+	OnRep_ActiveSpellSlot();
+}
+
 bool UVoiceCastingComponent::Server_SetCustomIncantation_Validate(const FVoiceCustomIncantationEntry& Entry)
 {
 	return !Entry.SpellId.IsNone() && Entry.CustomText.Len() <= MaxCustomIncantationChars && Entry.ReadingHint.Len() <= MaxCustomIncantationChars;
@@ -1004,6 +2029,10 @@ void UVoiceCastingComponent::Server_SetCustomIncantation_Implementation(const FV
 	FString CleanText = SanitizeIncantationText(Entry.CustomText).Left(MaxCustomIncantationChars);
 	FString CleanReading = SanitizeIncantationText(Entry.ReadingHint).Left(MaxCustomIncantationChars);
 	const FName CleanLang = Entry.LanguageCode.IsNone() ? DefaultLanguageCode : FName(*Entry.LanguageCode.ToString().ToLower());
+
+	TArray<FString> IgnoredLines;
+	TArray<int32> IgnoredEndIndices;
+	CleanText = ClampAndBuildLines(CleanText, FMath::Clamp(Spell->MaxLineCount, 1, 8), CleanLang.ToString(), IgnoredLines, IgnoredEndIndices);
 
 	const TArray<FVoiceChantToken> Tokens = FVoiceTextNormalizer::TokenizeIncantation(CleanText, CleanLang.ToString(), CleanReading);
 	if (Tokens.Num() < Spell->MinTokenCount || Tokens.Num() > Spell->MaxTokenCount)
@@ -1065,8 +2094,9 @@ void UVoiceCastingComponent::Server_StartChant_Implementation(FName SpellId, uin
 		return;
 	}
 
-	if (GetSyncedWorldTimeSeconds(World) < CooldownEndServerTime)
+	if (IsHoarse() || GetSyncedWorldTimeSeconds(World) < CooldownEndServerTime)
 	{
+		NotifyChantFeedback(EVoiceChantFeedbackReason::Hoarse);
 		return;
 	}
 
@@ -1091,6 +2121,13 @@ void UVoiceCastingComponent::Server_StartChant_Implementation(FName SpellId, uin
 	{
 		return;
 	}
+
+	IncantationText = ClampAndBuildLines(
+		IncantationText,
+		FMath::Clamp(Spell->MaxLineCount, 1, 8),
+		EffectiveLang.ToString(),
+		ServerActiveLines,
+		ServerActiveLineEndTokenIndices);
 
 	const TArray<FVoiceChantToken> AuthoritativeTokens = FVoiceTextNormalizer::TokenizeIncantation(IncantationText, EffectiveLang.ToString(), ReadingHint);
 	if (AuthoritativeTokens.Num() == 0)
@@ -1127,7 +2164,7 @@ void UVoiceCastingComponent::Server_StartChant_Implementation(FName SpellId, uin
 	const float ExtraPerToken = Rules ? Rules->ExtraDurationPerToken : 0.65f;
 	const float HoldDuration = Rules ? Rules->NoMicHoldChannelSeconds : 2.0f;
 	const float GraceSeconds = Rules ? Rules->ServerFlushGraceSeconds : 2.0f;
-	const float DynamicDuration = FMath::Max(BaseDuration + (static_cast<float>(ClampedTotal) * ExtraPerToken), HoldDuration) + GraceSeconds;
+	const float DynamicDuration = FMath::Min(FMath::Max(BaseDuration + (static_cast<float>(ClampedTotal) * ExtraPerToken), HoldDuration), 60.0f) + GraceSeconds;
 	World->GetTimerManager().SetTimer(
 		ServerChantTimeoutHandle,
 		this,
@@ -1221,8 +2258,9 @@ void UVoiceCastingComponent::Server_ReportChantStep_Implementation(uint8 Session
 		EmitServerGhostNoise(EffectiveLoudness, Rules->ChantNoiseMaxRange);
 	}
 
+	const bool bAllowEarlyRelease = Rules ? Rules->bAllowEarlyReleaseCast : true;
 	const int32 MaxMistakes = Rules ? Rules->MatchConfig.MaxAllowedMistakes : 2;
-	if (ReplicatedChantState.FailedCount > MaxMistakes)
+	if (!bAllowEarlyRelease && ReplicatedChantState.FailedCount > MaxMistakes)
 	{
 		FVector Origin;
 		FVector Dir;
@@ -1322,6 +2360,11 @@ void UVoiceCastingComponent::ResolveServerChant(bool bAllowSpellExecution, const
 
 	float FinalPower = FMath::Clamp(MatchCfg.BaseSpellPower, MatchCfg.MinSpellPower, MatchCfg.MaxSpellPower);
 	bool bAuthoritativeSuccess = false;
+	bool bEarlyReleaseUsed = false;
+	FString MatchedIncantationText;
+	int32 MatchedSyllables = 0;
+	int32 CleanLinesCompleted = 0;
+	float LineMultiplier = 1.0f;
 
 	if (ServerActiveInputMode == EVoiceCastInputMode::NoMicHold)
 	{
@@ -1331,20 +2374,49 @@ void UVoiceCastingComponent::ResolveServerChant(bool bAllowSpellExecution, const
 		bAuthoritativeSuccess = bAllowSpellExecution && !bRagdolled && (ElapsedHoldSec >= static_cast<double>(RequiredHoldSec));
 		Matched = bAuthoritativeSuccess ? Total : 0;
 		AccuracyRatio = bAuthoritativeSuccess ? 1.0f : 0.0f;
+		CleanLinesCompleted = bAuthoritativeSuccess ? 1 : 0;
+		LineMultiplier = 1.5f;
 	}
 	else
 	{
 		// Voice & No-Mic Typed Chant share full server-authoritative power scaling + anti-cheese rules.
 		int32 CreditedPowerTokens = 0;
+		int32 LastMatchedTokenIdx = INDEX_NONE;
+		int32 SpokenMistakesBeforeLastMatch = 0;
 		if (ServerAuthoritativeTokens.Num() == ServerTokenRecordedFlags.Num())
 		{
+			for (int32 i = ServerTokenRecordedFlags.Num() - 1; i >= 0; --i)
+			{
+				if (ServerTokenRecordedFlags[i] == 1)
+				{
+					LastMatchedTokenIdx = i;
+					break;
+				}
+			}
+
 			TSet<FString> CreditedUniqueSet;
 			for (int32 i = 0; i < ServerAuthoritativeTokens.Num(); ++i)
 			{
+				if (ServerTokenRecordedFlags[i] == 2 && i < LastMatchedTokenIdx)
+				{
+					const bool bSoftFiller = MatchCfg.bSoftenShortFillerFailures
+						&& FVoiceTextNormalizer::IsShortFillerToken(ServerAuthoritativeTokens[i].NormalizedText, ReplicatedChantState.LanguageCode.ToString());
+					if (!bSoftFiller)
+					{
+						++SpokenMistakesBeforeLastMatch;
+					}
+				}
+
 				if (ServerTokenRecordedFlags[i] != 1)
 				{
 					continue;
 				}
+				if (!MatchedIncantationText.IsEmpty())
+				{
+					MatchedIncantationText.AppendChar(TEXT(' '));
+				}
+				MatchedIncantationText.Append(ServerAuthoritativeTokens[i].DisplayText);
+
 				const FString& NormTok = ServerAuthoritativeTokens[i].NormalizedText;
 				if (FVoiceTextNormalizer::SplitGraphemeClusters(NormTok).Num() < MatchCfg.MinGraphemesForPowerBonus)
 				{
@@ -1364,17 +2436,62 @@ void UVoiceCastingComponent::ResolveServerChant(bool bAllowSpellExecution, const
 		else
 		{
 			CreditedPowerTokens = Matched;
+			MatchedIncantationText = ReplicatedChantState.ActiveIncantationText;
+			SpokenMistakesBeforeLastMatch = Failed;
 		}
+
+		MatchedSyllables = EstimateSyllableCount(MatchedIncantationText, ReplicatedChantState.LanguageCode);
 
 		const float RawPower = MatchCfg.BaseSpellPower
 			+ (CreditedPowerTokens * MatchCfg.PowerScalePerMatchedWord)
 			- (Failed * MatchCfg.FizzlePowerPenalty);
 		FinalPower = FMath::Clamp(RawPower, MatchCfg.MinSpellPower, MatchCfg.MaxSpellPower);
 
-		bAuthoritativeSuccess = bAllowSpellExecution
+		const bool bNormalSuccess = bAllowSpellExecution
 			&& !bRagdolled
 			&& (Failed <= MatchCfg.MaxAllowedMistakes)
 			&& (AccuracyRatio >= MatchCfg.MinCompletionRatio);
+
+		const bool bAllowEarlyRelease = Rules ? Rules->bAllowEarlyReleaseCast : true;
+		const int32 MinEarlyReleaseSyllables = Rules ? Rules->MinEarlyReleaseSyllables : 2;
+		const bool bEarlyReleaseSuccess = !bNormalSuccess
+			&& bAllowSpellExecution
+			&& !bRagdolled
+			&& bAllowEarlyRelease
+			&& (Matched > 0)
+			&& (MatchedSyllables >= MinEarlyReleaseSyllables);
+
+		bEarlyReleaseUsed = bEarlyReleaseSuccess;
+		bAuthoritativeSuccess = bNormalSuccess || bEarlyReleaseSuccess;
+
+		const int32 MaxMistakesPerLine = Rules ? Rules->MaxMistakesPerLine : 2;
+		const int32 MinSyllablesPerLine = Rules ? Rules->MinSyllablesPerLine : 3;
+		const int32 MinWordsPerLine = Rules ? Rules->MinWordsPerLine : 2;
+		const float LineStep = Rules ? Rules->LinePowerMultiplierStep : 0.35f;
+		CleanLinesCompleted = bAuthoritativeSuccess
+			? EvaluateCleanLinesCompleted(
+				ServerActiveLines,
+				ServerActiveLineEndTokenIndices,
+				ServerAuthoritativeTokens,
+				&ServerTokenRecordedFlags,
+				ReplicatedChantState.LanguageCode,
+				MaxMistakesPerLine,
+				MinSyllablesPerLine,
+				MinWordsPerLine,
+				MatchCfg.bSoftenShortFillerFailures)
+			: 0;
+		LineMultiplier = 1.0f + (static_cast<float>(CleanLinesCompleted) * LineStep);
+
+		UE_LOG(LogScrubbyVoiceCasting, Log, TEXT("[ResolveChant] Spell='%s' Success=%d (EarlyRelease=%d) Matched=%d/%d CleanLines=%d Mult=%.2fx SpokenMistakes=%d Syllables=%d"),
+			*SpellId.ToString(),
+			bAuthoritativeSuccess ? 1 : 0,
+			bEarlyReleaseSuccess ? 1 : 0,
+			Matched,
+			Total,
+			CleanLinesCompleted,
+			LineMultiplier,
+			SpokenMistakesBeforeLastMatch,
+			MatchedSyllables);
 	}
 
 	// Validate client aim/origin against authoritative owner pawn location.
@@ -1394,19 +2511,34 @@ void UVoiceCastingComponent::ResolveServerChant(bool bAllowSpellExecution, const
 		ReplicatedChantState.Phase = EVoiceChantPhase::Casting;
 		OnRep_ChantState();
 
+		const FString EffectiveIncantation = (ServerActiveInputMode != EVoiceCastInputMode::NoMicHold && bEarlyReleaseUsed)
+			? MatchedIncantationText
+			: ReplicatedChantState.ActiveIncantationText;
+
 		FVoiceSpellCastContext CastContext;
 		CastContext.SpellId = SpellId;
 		CastContext.Caster = GetOwner();
 		CastContext.CastOrigin = ValidOrigin;
 		CastContext.CastDirection = ValidDir;
-		CastContext.FinalSpellPower = FinalPower;
+		CastContext.FinalSpellPower = (ServerActiveInputMode == EVoiceCastInputMode::NoMicHold)
+			? FinalPower
+			: FMath::Max(FinalPower, LineMultiplier);
 		CastContext.AccuracyRatio = AccuracyRatio;
 		CastContext.MatchedWords = Matched;
 		CastContext.TotalWords = Total;
 		CastContext.FailedWords = Failed;
 		CastContext.LanguageCode = ReplicatedChantState.LanguageCode;
-		CastContext.SpokenIncantation = ReplicatedChantState.ActiveIncantationText;
+		CastContext.SpokenIncantation = EffectiveIncantation;
 		CastContext.CastInputMode = ServerActiveInputMode;
+		CastContext.SyllableCount = (ServerActiveInputMode == EVoiceCastInputMode::NoMicHold)
+			? 6
+			: EstimateSyllableCount(EffectiveIncantation, CastContext.LanguageCode);
+		CastContext.CleanLinesCompleted = CleanLinesCompleted;
+		CastContext.LinePowerMultiplier = LineMultiplier;
+
+		FinalPower = CastContext.FinalSpellPower;
+
+		NotifyChantFeedback(EVoiceChantFeedbackReason::Casting);
 
 		if (Spell && Spell->SpellActorClass)
 		{
@@ -1431,9 +2563,18 @@ void UVoiceCastingComponent::ResolveServerChant(bool bAllowSpellExecution, const
 		{
 			EmitServerGhostNoise(Rules->CastNoiseLoudness, Rules->ChantNoiseMaxRange);
 		}
+		UScrubbyNoblemanBehaviorComponent::ReportNoblemanNoise(this, ValidOrigin, GetOwner());
 
-		const float Cooldown = Spell ? Spell->CooldownSeconds : 3.0f;
-		CooldownEndServerTime = static_cast<float>(GetSyncedWorldTimeSeconds(World)) + Cooldown;
+		const float NowSynced = static_cast<float>(GetSyncedWorldTimeSeconds(World));
+		if (HoarseDurationSeconds > 0.0f)
+		{
+			HoarseEndServerTime = NowSynced + HoarseDurationSeconds;
+			OnRep_HoarseEnd();
+		}
+
+		const float SpellCooldown = Spell ? Spell->CooldownSeconds : 3.0f;
+		const float Cooldown = FMath::Max(SpellCooldown, MinimumCastCooldownSeconds);
+		CooldownEndServerTime = NowSynced + Cooldown;
 		OnRep_CooldownEnd();
 
 		ReplicatedChantState.Phase = (Cooldown > 0.0f) ? EVoiceChantPhase::Cooldown : EVoiceChantPhase::Idle;
@@ -1500,7 +2641,11 @@ FString UVoiceCastingComponent::SanitizeIncantationText(const FString& Input)
 
 	for (TCHAR Ch : Input)
 	{
-		if (Ch < 0x0020 || Ch == 0x007F)
+		if (Ch == TEXT('\r'))
+		{
+			continue;
+		}
+		if (Ch != TEXT('\n') && (Ch < 0x0020 || Ch == 0x007F))
 		{
 			continue;
 		}
@@ -1521,8 +2666,8 @@ FString UVoiceCastingComponent::SanitizeIncantationText(const FString& Input)
 
 		Out.AppendChar(Ch);
 	}
-	Out.TrimStartAndEndInline();
-	return Out;
+
+	return JoinIncantationLines(SplitIncantationIntoLines(Out));
 }
 
 FString UVoiceCastingComponent::FormatWhisperPromptHint(const TArray<FVoiceChantToken>& Tokens, const FString& FallbackText)

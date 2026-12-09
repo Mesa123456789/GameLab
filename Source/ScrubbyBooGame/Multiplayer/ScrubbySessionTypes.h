@@ -17,9 +17,9 @@ struct SCRUBBYBOOGAME_API FScrubbySessionCreateParams
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ScrubbyBoo|Multiplayer")
 	FString RoomName = TEXT("ScrubbyBoo Lobby");
 
-	/** Maximum player slots allowed in this lobby (clamped 1..16). */
+	/** Maximum player slots allowed in this lobby (clamped 1..16, GDD default: 4). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ScrubbyBoo|Multiplayer", meta = (ClampMin = "1", ClampMax = "16"))
-	int32 MaxPlayers = 6;
+	int32 MaxPlayers = 4;
 
 	/** Clean map package path opened as a listen server upon session creation. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ScrubbyBoo|Multiplayer")
@@ -94,4 +94,8 @@ struct SCRUBBYBOOGAME_API FScrubbyLobbyPlayerInfo
 	/** True when this player is the listen-server host. */
 	UPROPERTY(BlueprintReadOnly, Category = "ScrubbyBoo|Lobby")
 	bool bIsHost = false;
+
+	/** Selected Locker outfit color index for this player. */
+	UPROPERTY(BlueprintReadOnly, Category = "ScrubbyBoo|Lobby")
+	int32 OutfitColorIndex = 0;
 };

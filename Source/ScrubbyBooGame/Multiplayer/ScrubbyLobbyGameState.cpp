@@ -3,6 +3,7 @@
 #include "Multiplayer/ScrubbyLobbyGameState.h"
 #include "Multiplayer/ScrubbyLobbyPlayerState.h"
 #include "Net/UnrealNetwork.h"
+#include "Systems/Progression/ScrubbyShopCatalogDataAsset.h"
 
 AScrubbyLobbyGameState::AScrubbyLobbyGameState()
 {
@@ -33,6 +34,174 @@ void AScrubbyLobbyGameState::SetMatchStarting(bool bInStarting)
 	OnRep_MatchStarting();
 }
 
+void AScrubbyLobbyGameState::ServerSetStartCountdownState(bool bInActive, float InRemainingSeconds, float InTotalDuration)
+{
+	if (!HasAuthority())
+	{
+		return;
+	}
+
+	bIsStartCountdownActive = bInActive;
+	StartCountdownRemainingSeconds = FMath::Max(0.0f, InRemainingSeconds);
+	StartCountdownDurationSeconds = FMath::Max(0.1f, InTotalDuration);
+	OnRep_StartCountdown();
+}
+
+void AScrubbyLobbyGameState::ServerSetJobSelection(const FString& InMapPath, EScrubbyMissionDifficulty InDifficulty, int32 InSeed)
+{
+	if (!HasAuthority())
+	{
+		return;
+	}
+
+	const FString CleanPath = InMapPath.TrimStartAndEnd();
+	if (!CleanPath.IsEmpty())
+	{
+		SelectedMapPath = CleanPath;
+	}
+	SelectedDifficulty = InDifficulty;
+	SelectedMatchSeed = InSeed;
+	OnRep_JobSelection();
+}
+
+void AScrubbyLobbyGameState::ServerSetShopCatalog(UScrubbyShopCatalogDataAsset* InCatalog)
+{
+	if (HasAuthority())
+	{
+		ShopCatalog = InCatalog;
+	}
+}
+
+bool AScrubbyLobbyGameState::ServerAddItemToLoadout(AScrubbyLobbyPlayerState* PlayerState, FName ItemId)
+{
+	if (!HasAuthority() || bMatchStarting || !IsValid(PlayerState) || !ShopCatalog || ItemId.IsNone())
+	{
+		return false;
+	}
+
+	FScrubbyShopItemDefinition ItemDef;
+	if (!ShopCatalog->FindItemById(ItemId, ItemDef))
+	{
+		return false;
+	}
+
+	if (GetTotalLoadoutCountForItem(ItemId) >= ItemDef.MaxPerMission)
+	{
+		return false;
+	}
+
+	if (GetAvailableStorageCountForPlayer(PlayerState, ItemId) <= 0)
+	{
+		return false;
+	}
+
+	const int32 OwnerId = PlayerState->GetPlayerId();
+	for (FScrubbyMissionLoadoutEntry& Entry : MissionLoadout)
+	{
+		if (Entry.ItemId == ItemId && Entry.OwnerPlayerId == OwnerId)
+		{
+			++Entry.Quantity;
+			OnRep_MissionLoadout();
+			return true;
+		}
+	}
+
+	FScrubbyMissionLoadoutEntry NewEntry;
+	NewEntry.ItemId = ItemId;
+	NewEntry.OwnerPlayerId = OwnerId;
+	NewEntry.OwnerPlayerName = PlayerState->GetPlayerName();
+	NewEntry.Quantity = 1;
+	MissionLoadout.Add(NewEntry);
+	OnRep_MissionLoadout();
+	return true;
+}
+
+bool AScrubbyLobbyGameState::ServerRemoveItemFromLoadout(AScrubbyLobbyPlayerState* PlayerState, FName ItemId)
+{
+	if (!HasAuthority() || bMatchStarting || !IsValid(PlayerState) || ItemId.IsNone())
+	{
+		return false;
+	}
+
+	const int32 OwnerId = PlayerState->GetPlayerId();
+	for (int32 i = 0; i < MissionLoadout.Num(); ++i)
+	{
+		if (MissionLoadout[i].ItemId == ItemId && MissionLoadout[i].OwnerPlayerId == OwnerId)
+		{
+			--MissionLoadout[i].Quantity;
+			if (MissionLoadout[i].Quantity <= 0)
+			{
+				MissionLoadout.RemoveAt(i);
+			}
+			OnRep_MissionLoadout();
+			return true;
+		}
+	}
+
+	return false;
+}
+
+void AScrubbyLobbyGameState::ServerRemoveAllItemsForPlayer(int32 TargetPlayerId)
+{
+	if (!HasAuthority())
+	{
+		return;
+	}
+
+	bool bRemovedAny = false;
+	for (int32 i = MissionLoadout.Num() - 1; i >= 0; --i)
+	{
+		if (MissionLoadout[i].OwnerPlayerId == TargetPlayerId)
+		{
+			MissionLoadout.RemoveAt(i);
+			bRemovedAny = true;
+		}
+	}
+
+	if (bRemovedAny)
+	{
+		OnRep_MissionLoadout();
+	}
+}
+
+int32 AScrubbyLobbyGameState::GetTotalLoadoutCountForItem(FName ItemId) const
+{
+	int32 Total = 0;
+	for (const FScrubbyMissionLoadoutEntry& Entry : MissionLoadout)
+	{
+		if (Entry.ItemId == ItemId)
+		{
+			Total += FMath::Max(0, Entry.Quantity);
+		}
+	}
+	return Total;
+}
+
+int32 AScrubbyLobbyGameState::GetPlayerLoadoutCountForItem(int32 TargetPlayerId, FName ItemId) const
+{
+	int32 Total = 0;
+	for (const FScrubbyMissionLoadoutEntry& Entry : MissionLoadout)
+	{
+		if (Entry.ItemId == ItemId && Entry.OwnerPlayerId == TargetPlayerId)
+		{
+			Total += FMath::Max(0, Entry.Quantity);
+		}
+	}
+	return Total;
+}
+
+int32 AScrubbyLobbyGameState::GetAvailableStorageCountForPlayer(const AScrubbyLobbyPlayerState* PlayerState, FName ItemId) const
+{
+	if (!IsValid(PlayerState) || ItemId.IsNone())
+	{
+		return 0;
+	}
+
+	const int32 Owned = PlayerState->GetOwnedItemCount(ItemId);
+	const int32 InLoadout = GetPlayerLoadoutCountForItem(PlayerState->GetPlayerId(), ItemId);
+	return FMath::Max(0, Owned - InLoadout);
+}
+
 void AScrubbyLobbyGameState::NotifyLobbyPlayersChanged()
 {
 	OnLobbyPlayersChanged.Broadcast();
@@ -58,6 +227,7 @@ TArray<FScrubbyLobbyPlayerInfo> AScrubbyLobbyGameState::GetLobbyPlayers() const
 		{
 			Info.bIsReady = LobbyPS->IsLobbyReady();
 			Info.bIsHost = LobbyPS->IsLobbyHost();
+			Info.OutfitColorIndex = LobbyPS->GetOutfitColorIndex();
 		}
 
 		Result.Add(Info);
@@ -140,6 +310,21 @@ void AScrubbyLobbyGameState::OnRep_MatchStarting()
 	OnMatchStarting.Broadcast();
 }
 
+void AScrubbyLobbyGameState::OnRep_JobSelection()
+{
+	OnJobSelectionChanged.Broadcast(SelectedMapPath, SelectedDifficulty, SelectedMatchSeed);
+}
+
+void AScrubbyLobbyGameState::OnRep_MissionLoadout()
+{
+	OnMissionLoadoutChanged.Broadcast(MissionLoadout);
+}
+
+void AScrubbyLobbyGameState::OnRep_StartCountdown()
+{
+	OnStartCountdownChanged.Broadcast(bIsStartCountdownActive, StartCountdownRemainingSeconds, StartCountdownDurationSeconds);
+}
+
 void AScrubbyLobbyGameState::AddPlayerState(APlayerState* PlayerState)
 {
 	Super::AddPlayerState(PlayerState);
@@ -160,4 +345,12 @@ void AScrubbyLobbyGameState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty
 	DOREPLIFETIME(AScrubbyLobbyGameState, MaxLobbyPlayers);
 	DOREPLIFETIME(AScrubbyLobbyGameState, bAllowSoloHostStart);
 	DOREPLIFETIME(AScrubbyLobbyGameState, bMatchStarting);
+	DOREPLIFETIME(AScrubbyLobbyGameState, SelectedMapPath);
+	DOREPLIFETIME(AScrubbyLobbyGameState, SelectedDifficulty);
+	DOREPLIFETIME(AScrubbyLobbyGameState, SelectedMatchSeed);
+	DOREPLIFETIME(AScrubbyLobbyGameState, ShopCatalog);
+	DOREPLIFETIME(AScrubbyLobbyGameState, MissionLoadout);
+	DOREPLIFETIME(AScrubbyLobbyGameState, bIsStartCountdownActive);
+	DOREPLIFETIME(AScrubbyLobbyGameState, StartCountdownRemainingSeconds);
+	DOREPLIFETIME(AScrubbyLobbyGameState, StartCountdownDurationSeconds);
 }

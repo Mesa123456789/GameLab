@@ -49,9 +49,13 @@ public:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting", meta = (ClampMin = "1", ClampMax = "12"))
 	int32 MinTokenCount = 1;
 
-	/** Maximum allowed token count when players write a custom incantation. */
-	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting", meta = (ClampMin = "1", ClampMax = "16"))
-	int32 MaxTokenCount = 12;
+	/** Maximum allowed token count when players write a custom incantation (supports long Archer-style chants). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting", meta = (ClampMin = "1", ClampMax = "64"))
+	int32 MaxTokenCount = 32;
+
+	/** Maximum number of teleprompter lines allowed for this spell (1-8). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting", meta = (ClampMin = "1", ClampMax = "8"))
+	int32 MaxLineCount = 8;
 
 	/** Optional per-spell rules override (uses UVoiceCastingComponent::DefaultChantRules when unset). */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting")
