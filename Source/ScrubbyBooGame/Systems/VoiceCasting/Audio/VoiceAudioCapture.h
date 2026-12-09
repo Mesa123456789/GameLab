@@ -46,6 +46,12 @@ public:
 	/** Sets whether incoming mic frames are accepted (gates warm stream between chants and on focus loss). */
 	void SetAcceptAudio(bool bInAcceptAudio) { bAcceptAudio.store(bInAcceptAudio, std::memory_order_release); }
 
+	/** Enables lightweight RMS metering on the warm mic stream even when bAcceptAudio is false (e.g. Settings mic test bar). */
+	void SetMeteringEnabled(bool bInMeteringEnabled) { bMeteringEnabled.store(bInMeteringEnabled, std::memory_order_release); }
+
+	/** Returns true when passive mic level metering is enabled. */
+	bool IsMeteringEnabled() const { return bMeteringEnabled.load(std::memory_order_acquire); }
+
 	/** Drains all currently queued 16 kHz mono float samples into OutSamples. */
 	int32 DrainSamples16k(TArray<float>& OutSamples);
 
@@ -82,6 +88,7 @@ private:
 	std::atomic<bool> bStreamOpening{ false };
 	std::atomic<bool> bIsCapturing{ false };
 	std::atomic<bool> bAcceptAudio{ false };
+	std::atomic<bool> bMeteringEnabled{ false };
 	std::atomic<bool> bResetResamplerRequested{ false };
 	std::atomic<float> CurrentMicDb{ -96.0f };
 	std::atomic<int32> DeviceSampleRate{ 48000 };

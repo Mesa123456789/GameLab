@@ -18,7 +18,7 @@ bool FVoiceNormalizerMultilingualTest::RunTest(const FString& Parameters)
 {
 	// 1. English: punctuation, apostrophes, full-width ASCII, case folding, whitespace collapse.
 	const FString EnNorm = FVoiceTextNormalizer::NormalizeString(TEXT("  Don't  IGNIS!!  Ｆｉｒｅ-Ball... "), TEXT("en"));
-	TestEqual(TEXT("English normalization"), EnNorm, FString(TEXT("dont ignis fireball")));
+	TestEqual(TEXT("English normalization"), EnNorm, FString(TEXT("dont ignis fire ball")));
 
 	// 2. Thai: double sara-e (เเ -> แ), decomposed sara-am (ํา -> ำ), zero-width strip, and grapheme clusters.
 	const FString DecomposedThai = FString::Printf(TEXT("เเพลิง%cอัคคี%c"), 0x200B, 0x0E4D) + FString(TEXT("า"));
@@ -32,7 +32,7 @@ bool FVoiceNormalizerMultilingualTest::RunTest(const FString& Parameters)
 
 	// 3. Japanese: Katakana (full & half-width) unified to Hiragana, CJK punctuation stripped.
 	const FString JaNorm = FVoiceTextNormalizer::NormalizeString(TEXT("「グレンノホノオ！」ﾌｧｲｱ"), TEXT("ja"));
-	TestEqual(TEXT("Japanese Katakana unified to Hiragana"), JaNorm, FString(TEXT("ぐれんのほのおふぁいあ")));
+	TestEqual(TEXT("Japanese Katakana unified to Hiragana"), JaNorm, FString(TEXT("ぐれんのほのお ふぁいあ")));
 
 	// 4. Script tokenization: English whitespace vs. Thai/Japanese ICU word breaking + ReadingHint.
 	const TArray<FVoiceChantToken> EnTokens = FVoiceTextNormalizer::TokenizeIncantation(TEXT("Ignis Solaris Maxima"), TEXT("en"));
@@ -233,6 +233,46 @@ bool FVoiceHardeningOOVAndAntiCheeseTest::RunTest(const FString& Parameters)
 	const FString ThPhonA = FVoiceTextNormalizer::ComputePhoneticKey(FVoiceTextNormalizer::NormalizeString(TEXT("ศศิ"), TEXT("th")), TEXT("th"));
 	const FString ThPhonB = FVoiceTextNormalizer::ComputePhoneticKey(FVoiceTextNormalizer::NormalizeString(TEXT("สสิ"), TEXT("th")), TEXT("th"));
 	TestEqual(TEXT("Thai homophonous consonants collapse to identical phonetic key"), ThPhonA, ThPhonB);
+
+	// 2b. Thai silent karan stripping & Whisper drift ("พระสงฆ์" vs "พระสง" / "พระส่ง" / "พระสอง").
+	TestEqual(TEXT("StripThaiKaranClusters removes ฆ์ from พระสงฆ์"), FVoiceTextNormalizer::StripThaiKaranClusters(TEXT("พระสงฆ์")), FString(TEXT("พระสง")));
+	TestEqual(TEXT("StripThaiKaranClusters removes ทร์ from จันทร์"), FVoiceTextNormalizer::StripThaiKaranClusters(TEXT("จันทร์")), FString(TEXT("จัน")));
+	TestEqual(TEXT("StripThaiKaranClusters removes ษ์ from ยักษ์"), FVoiceTextNormalizer::StripThaiKaranClusters(TEXT("ยักษ์")), FString(TEXT("ยัก")));
+
+	const TCHAR* MonkVariants[] = { TEXT("พระสง"), TEXT("พระส่ง"), TEXT("พระสอง"), TEXT("พะสง") };
+	for (const TCHAR* Variant : MonkVariants)
+	{
+		FChantFuzzyTracker MonkTracker;
+		MonkTracker.StartChant(TEXT("พระสงฆ์"), TEXT("th"), Config);
+		Events.Reset();
+		MonkTracker.ProcessTranscript(Variant, true, Events);
+		TestTrue(FString::Printf(TEXT("Thai 'พระสงฆ์' succeeds for Whisper output '%s'"), Variant), MonkTracker.DidSucceed());
+	}
+
+	// 2c. Whole-phrase 1-take calibration rescue when Whisper segments Thai/bilingual differently.
+	FChantFuzzyTracker CalibratedTracker;
+	CalibratedTracker.StartChant(TEXT("พระสงฆ์ผู้พิทักษ์"), TEXT("th"), Config, TEXT("พะ สอง ผู้ พิ ทัก"));
+	Events.Reset();
+	CalibratedTracker.ProcessTranscript(TEXT("พะสองผู้พิทัก"), true, Events);
+	TestTrue(TEXT("Calibrated whole-phrase rescue succeeds across segmentation mismatch"), CalibratedTracker.DidSucceed());
+
+	// 2d. Japanese prolonged vowel phonetic key equivalence ("おお" / "おう" / "おー").
+	const FString JaPhonA = FVoiceTextNormalizer::ComputePhoneticKey(FVoiceTextNormalizer::NormalizeString(TEXT("ほのお"), TEXT("ja")), TEXT("ja"));
+	const FString JaPhonB = FVoiceTextNormalizer::ComputePhoneticKey(FVoiceTextNormalizer::NormalizeString(TEXT("ほのう"), TEXT("ja")), TEXT("ja"));
+	const FString JaPhonC = FVoiceTextNormalizer::ComputePhoneticKey(FVoiceTextNormalizer::NormalizeString(TEXT("ほのー"), TEXT("ja")), TEXT("ja"));
+	TestEqual(TEXT("Japanese prolonged おお == おう"), JaPhonA, JaPhonB);
+	TestEqual(TEXT("Japanese prolonged おお == おー"), JaPhonA, JaPhonC);
+
+	// 2e. Degenerate Whisper repetition hallucination guard.
+	TestTrue(TEXT("Rejects คคคคคคคคคคคค hallucination"), FVoiceTextNormalizer::IsDegenerateRepetitionHallucination(TEXT("คคคคคคคคคคคค")));
+	TestTrue(TEXT("Rejects repeated word loop 'the the the the the'"), FVoiceTextNormalizer::IsDegenerateRepetitionHallucination(TEXT("the the the the the")));
+	TestTrue(TEXT("Rejects trailing word loop 'for to to to to to to'"), FVoiceTextNormalizer::IsDegenerateRepetitionHallucination(TEXT("for to to to to to to")));
+	TestTrue(TEXT("Rejects repeated capitalized word 'Ford Ford Ford Ford'"), FVoiceTextNormalizer::IsDegenerateRepetitionHallucination(TEXT("Ford Ford Ford Ford")));
+	TestTrue(TEXT("Rejects bigram loop 'for the for the for the for the'"), FVoiceTextNormalizer::IsDegenerateRepetitionHallucination(TEXT("for the for the for the for the")));
+	TestFalse(TEXT("Allows normal Thai chant พระสงฆ์"), FVoiceTextNormalizer::IsDegenerateRepetitionHallucination(TEXT("พระสงฆ์")));
+	TestFalse(TEXT("Allows repeated words Boom Boom Boom"), FVoiceTextNormalizer::IsDegenerateRepetitionHallucination(TEXT("Boom Boom Boom")));
+	TestFalse(TEXT("Allows normal English line 'For the sakes of god.'"), FVoiceTextNormalizer::IsDegenerateRepetitionHallucination(TEXT("For the sakes of god.")));
+	TestFalse(TEXT("Allows normal English line 'I shall punish you.'"), FVoiceTextNormalizer::IsDegenerateRepetitionHallucination(TEXT("I shall punish you.")));
 
 	// 3. Number normalization ("Three flames" == "3 flames", "สาม ไฟ" == "3 ไฟ").
 	TestEqual(

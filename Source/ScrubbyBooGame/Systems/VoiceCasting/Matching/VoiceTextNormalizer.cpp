@@ -859,12 +859,43 @@ FString FVoiceTextNormalizer::ComputePhoneticKey(const FString& NormalizedText, 
 
 	if (Script == EVoiceScriptKind::Thai)
 	{
-		for (TCHAR Ch : NormalizedText)
+		const FString KaranStripped = StripThaiKaranClusters(NormalizedText);
+		for (int32 i = 0; i < KaranStripped.Len(); ++i)
 		{
-			if (FChar::IsWhitespace(Ch) || IsThaiToneOrKaranMark(Ch))
+			TCHAR Ch = KaranStripped[i];
+			if (FChar::IsWhitespace(Ch) || IsThaiToneOrKaranMark(Ch) || Ch == 0x0E47) // skip tone marks, karan, mai taikhu
 			{
 				continue;
 			}
+
+			// Drop medial อ (U+0E2D) acting as inherent/open vowel between consonants (e.g. "สอง" == "สง").
+			if (Ch == 0x0E2D && i > 0 && (i + 1 < KaranStripped.Len()))
+			{
+				continue;
+			}
+
+			// Drop silent/slurred ร/ล cluster second consonant after stop initials (e.g. "พระ" -> "พะ", "ผลัก" -> "พัก").
+			if ((Ch == 0x0E23 || Ch == 0x0E25) && i > 0 && (i + 1 < KaranStripped.Len()))
+			{
+				const TCHAR Prev = KaranStripped[i - 1];
+				const bool bStopInitial = (Prev == 0x0E01 || Prev == 0x0E02 || Prev == 0x0E04 || Prev == 0x0E15
+					|| Prev == 0x0E1B || Prev == 0x0E1C || Prev == 0x0E1E || Prev == 0x0E1F);
+				if (bStopInitial)
+				{
+					continue;
+				}
+			}
+
+			// Soften Thai vowel length pairs so short/long ASR swaps match cleanly.
+			switch (Ch)
+			{
+			case 0x0E34: Ch = 0x0E35; break; // ิ -> ี
+			case 0x0E38: Ch = 0x0E39; break; // ุ -> ู
+			case 0x0E30:
+			case 0x0E31: Ch = 0x0E32; break; // ะ, ั -> า
+			default: break;
+			}
+
 			// Collapse Thai homophonous consonant classes.
 			switch (Ch)
 			{
@@ -878,6 +909,7 @@ FString FVoiceTextNormalizer::ComputePhoneticKey(const FString& NormalizedText, 
 			case 0x0E0F: case 0x0E15: Ch = 0x0E15; break; // ฏต -> ต
 			case 0x0E08: case 0x0E09: case 0x0E0A: case 0x0E0C: Ch = 0x0E0A; break; // จฉชฌ -> ช
 			case 0x0E0D: case 0x0E22: Ch = 0x0E22; break; // ญย -> ย
+			case 0x0E1D: case 0x0E1F: Ch = 0x0E1F; break; // ฝฟ -> ฟ
 			default: break;
 			}
 			Key.AppendChar(Ch);
@@ -887,8 +919,10 @@ FString FVoiceTextNormalizer::ComputePhoneticKey(const FString& NormalizedText, 
 
 	if (Script == EVoiceScriptKind::Japanese)
 	{
-		for (TCHAR Ch : NormalizedText)
+		TCHAR LastKana = 0;
+		for (int32 i = 0; i < NormalizedText.Len(); ++i)
 		{
+			TCHAR Ch = NormalizedText[i];
 			if (FChar::IsWhitespace(Ch) || Ch == 0x30FC)
 			{
 				continue;
@@ -897,12 +931,76 @@ FString FVoiceTextNormalizer::ComputePhoneticKey(const FString& NormalizedText, 
 			else if (Ch == 0x3065) Ch = 0x305A; // づ -> ず
 			else if (Ch == 0x3094) Ch = 0x3070; // ゔ -> ば
 			Ch = NormalizeJapaneseSmallKana(Ch);
+
+			// Collapse prolonged Japanese vowels ("おう" / "おお" / "おー" -> "お", "えい" / "ええ" -> "え", etc.).
+			const bool bPrevIsORow = (LastKana == 0x304A || LastKana == 0x3053 || LastKana == 0x305D || LastKana == 0x3068
+				|| LastKana == 0x306E || LastKana == 0x307B || LastKana == 0x3082 || LastKana == 0x3088 || LastKana == 0x308D
+				|| LastKana == 0x304C || LastKana == 0x305E || LastKana == 0x3069 || LastKana == 0x307C || LastKana == 0x307D);
+			const bool bIsProlongedU = (Ch == 0x3046) && (bPrevIsORow || LastKana == 0x3046);
+			const bool bIsProlongedO = (Ch == 0x304A) && (bPrevIsORow || LastKana == 0x304A);
+			const bool bIsProlongedI = (Ch == 0x3044) && (LastKana == 0x3048 || LastKana == 0x3051 || LastKana == 0x305B || LastKana == 0x3066
+				|| LastKana == 0x306D || LastKana == 0x3078 || LastKana == 0x3081 || LastKana == 0x308C || LastKana == 0x3044);
+			if (Ch == LastKana || bIsProlongedU || bIsProlongedO || bIsProlongedI)
+			{
+				continue;
+			}
+
 			Key.AppendChar(Ch);
+			LastKana = Ch;
 		}
 		return Key;
 	}
 
 	return NormalizedText;
+}
+
+FString FVoiceTextNormalizer::StripThaiKaranClusters(const FString& NormalizedThai)
+{
+	FString Result;
+	Result.Reserve(NormalizedThai.Len());
+
+	for (int32 i = 0; i < NormalizedThai.Len(); ++i)
+	{
+		const TCHAR Ch = NormalizedThai[i];
+		if (Ch != 0x0E4C)
+		{
+			Result.AppendChar(Ch);
+			continue;
+		}
+
+		// Skip trailing combining marks attached to the silenced consonant (e.g. "ิ์", "ุ์").
+		while (!Result.IsEmpty())
+		{
+			const TCHAR Tail = Result[Result.Len() - 1];
+			if (Tail == 0x0E34 || Tail == 0x0E35 || Tail == 0x0E38 || Tail == 0x0E39 || IsThaiToneOrKaranMark(Tail))
+			{
+				Result.RemoveAt(Result.Len() - 1, EAllowShrinking::No);
+			}
+			else
+			{
+				break;
+			}
+		}
+
+		// Remove the silenced consonant before ์ (e.g. "ฆ์" in "พระสงฆ์" -> "พระสง").
+		if (!Result.IsEmpty() && IsThaiChar(Result[Result.Len() - 1]))
+		{
+			const TCHAR Silenced = Result[Result.Len() - 1];
+			Result.RemoveAt(Result.Len() - 1, EAllowShrinking::No);
+
+			// Handle 2-consonant silent karan clusters like "ทร์" / "ตร์" (e.g. "จันทร์" -> "จัน").
+			if ((Silenced == 0x0E23 || Silenced == 0x0E18) && Result.Len() >= 2)
+			{
+				const TCHAR PrevCons = Result[Result.Len() - 1];
+				if (PrevCons == 0x0E17 || PrevCons == 0x0E15)
+				{
+					Result.RemoveAt(Result.Len() - 1, EAllowShrinking::No);
+				}
+			}
+		}
+	}
+
+	return Result;
 }
 
 bool FVoiceTextNormalizer::IsShortFillerToken(const FString& NormalizedToken, const FString& /*LanguageCode*/)
@@ -924,7 +1022,153 @@ bool FVoiceTextNormalizer::IsShortFillerToken(const FString& NormalizedToken, co
 		|| NormalizedToken == TEXT("を")
 		|| NormalizedToken == TEXT("が")
 		|| NormalizedToken == TEXT("は")
+		|| NormalizedToken == TEXT("よ")
+		|| NormalizedToken == TEXT("ね")
+		|| NormalizedToken == TEXT("か")
+		|| NormalizedToken == TEXT("て")
+		|| NormalizedToken == TEXT("で")
 		|| NormalizedToken == TEXT("ที่")
 		|| NormalizedToken == TEXT("และ")
-		|| NormalizedToken == TEXT("ของ");
+		|| NormalizedToken == TEXT("ของ")
+		|| NormalizedToken == TEXT("นะ")
+		|| NormalizedToken == TEXT("ครับ")
+		|| NormalizedToken == TEXT("ค่ะ")
+		|| NormalizedToken == TEXT("คะ")
+		|| NormalizedToken == TEXT("จง")
+		|| NormalizedToken == TEXT("ก็");
+}
+
+bool FVoiceTextNormalizer::IsDegenerateRepetitionHallucination(const FString& RawText)
+{
+	if (RawText.IsEmpty())
+	{
+		return false;
+	}
+
+	int32 NonWsCount = 0;
+	int32 CurrentRun = 0;
+	int32 MaxRun = 0;
+	TCHAR PrevChar = 0;
+	TMap<TCHAR, int32> CharCounts;
+
+	for (TCHAR Ch : RawText)
+	{
+		if (FChar::IsWhitespace(Ch) || IsZeroWidthOrControl(Ch))
+		{
+			continue;
+		}
+
+		const TCHAR KeyCh = (Ch >= TEXT('A') && Ch <= TEXT('Z')) ? FChar::ToLower(Ch) : Ch;
+		++NonWsCount;
+		int32& Count = CharCounts.FindOrAdd(KeyCh);
+		++Count;
+
+		if (KeyCh == PrevChar)
+		{
+			++CurrentRun;
+		}
+		else
+		{
+			PrevChar = KeyCh;
+			CurrentRun = 1;
+		}
+		MaxRun = FMath::Max(MaxRun, CurrentRun);
+	}
+
+	if (MaxRun >= 6)
+	{
+		return true;
+	}
+
+	if (NonWsCount >= 8)
+	{
+		for (const TPair<TCHAR, int32>& Pair : CharCounts)
+		{
+			if (static_cast<float>(Pair.Value) / static_cast<float>(NonWsCount) >= 0.65f)
+			{
+				return true;
+			}
+		}
+	}
+
+	// Word-level repetition guard (catches greedy loops like "the the the...", "for to to to...", "Ford Ford...").
+	TArray<FString> RawTokens;
+	RawText.ParseIntoArrayWS(RawTokens);
+
+	TArray<FString> Words;
+	Words.Reserve(RawTokens.Num());
+	for (const FString& RawTok : RawTokens)
+	{
+		FString CleanWord;
+		CleanWord.Reserve(RawTok.Len());
+		for (TCHAR Ch : RawTok)
+		{
+			if (IsZeroWidthOrControl(Ch)
+				|| Ch == TEXT('.') || Ch == TEXT(',') || Ch == TEXT('!') || Ch == TEXT('?')
+				|| Ch == TEXT(';') || Ch == TEXT(':') || Ch == TEXT('"') || Ch == TEXT('\'')
+				|| Ch == TEXT('(') || Ch == TEXT(')'))
+			{
+				continue;
+			}
+			CleanWord.AppendChar((Ch >= TEXT('A') && Ch <= TEXT('Z')) ? FChar::ToLower(Ch) : Ch);
+		}
+		if (!CleanWord.IsEmpty())
+		{
+			Words.Add(MoveTemp(CleanWord));
+		}
+	}
+
+	if (Words.Num() >= 4)
+	{
+		int32 ConsecutiveWordRun = 1;
+		int32 MaxWordRun = 1;
+		TMap<FString, int32> WordCounts;
+		WordCounts.Add(Words[0], 1);
+
+		for (int32 i = 1; i < Words.Num(); ++i)
+		{
+			++WordCounts.FindOrAdd(Words[i]);
+			if (Words[i] == Words[i - 1])
+			{
+				++ConsecutiveWordRun;
+				MaxWordRun = FMath::Max(MaxWordRun, ConsecutiveWordRun);
+			}
+			else
+			{
+				ConsecutiveWordRun = 1;
+			}
+		}
+
+		if (MaxWordRun >= 4)
+		{
+			return true;
+		}
+
+		if (Words.Num() >= 6)
+		{
+			for (const TPair<FString, int32>& Pair : WordCounts)
+			{
+				if ((Pair.Value * 5) >= (Words.Num() * 3))
+				{
+					return true;
+				}
+			}
+		}
+
+		if (Words.Num() >= 8)
+		{
+			TMap<FString, int32> BigramCounts;
+			for (int32 i = 0; i + 1 < Words.Num(); ++i)
+			{
+				const FString Bigram = Words[i] + TEXT(" ") + Words[i + 1];
+				const int32 Count = ++BigramCounts.FindOrAdd(Bigram);
+				if (Count >= 4)
+				{
+					return true;
+				}
+			}
+		}
+	}
+
+	return false;
 }
