@@ -74,11 +74,14 @@ private:
 		int32 MinClusterCursor) const;
 
 	float ScoreTokenAgainstText(const FVoiceChantToken& Target, const FString& CandidateNorm) const;
+	float GetEffectiveThreshold(EVoiceScriptKind ScriptKind) const;
+	bool TryWholePhraseRescue(const FString& NormTranscript, TArray<FVoiceChantTrackerEvent>& OutEvents);
 	void ApplyMatchedPowerBonus(const FVoiceChantToken& Token, float Similarity);
 	void FinalizeResolution(bool bForceFizzle, TArray<FVoiceChantTrackerEvent>& OutEvents);
 
 	FVoiceChantMatchConfig Config;
 	FString LanguageCode = TEXT("en");
+	FString FullNormalizedReading;
 	TArray<FVoiceChantToken> Tokens;
 	TSet<FString> CreditedUniqueTokens;
 

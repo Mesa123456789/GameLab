@@ -319,3 +319,29 @@ Use the same `ComboBoxString` pattern on **`UVoiceRecognizerSubsystem`** in **bo
 2. **`ComboBox_Language -> On Selection Changed`**:
    - Branch `SelectionType != Direct` (or simply pass through): **`Subsystem -> Set Preferred Language By Label(SelectedItem)`**.
    *(Persists to `GameUserSettings.ini`, automatically updates both Tab 2 and Settings, and applies immediately to Whisper chanting & spellbook saving.)*
+
+---
+
+## 8. Settings Menu (`WBP_Settings`)
+
+`WBP_Settings` should inherit from **`UScrubbySettingsWidgetBase`** (`UUserWidget` C++ base using `BindWidgetOptional`), and optional keybind rows from **`UScrubbyKeyBindRowWidgetBase`**. All dropdown labels use `LOCTEXT` (localization-ready), all settings instant-apply and persist to `GameUserSettings.ini` via **`UScrubbySettingsSubsystem`**, and **zero Blueprint Event Graph wiring is required**.
+
+### One-Time Project Settings Setup (Audio Routing & Key Rebinding)
+1. **Audio Buses**: Create a `SoundMix` (`SM_Master`) and `SoundClass` assets (`SC_Master`, `SC_SFX`, `SC_Music`, `SC_Ambience`, `SC_Voice`), then assign them in **Project Settings -> Game -> ScrubbyBoo Settings** (`UScrubbySettingsDeveloperConfig`).
+2. **Key Rebinding (Optional)**: In **Project Settings -> Engine -> Enhanced Input -> User Settings**, enable **Enable User Settings**, mark your Input Actions / `IMC_*` mappings as **Player Mappable**, create `WBP_KeyBindRow` inheriting `UScrubbyKeyBindRowWidgetBase`, and assign `KeyBindRowWidgetClass` on `WBP_Settings`.
+
+### Optional Designer Widget Names (`BindWidgetOptional`)
+Name your UMG Designer controls to match any subset you want (missing controls are safely ignored):
+
+- **Navigation & Footer**: `Switcher_Tabs` (`WidgetSwitcher`), `Btn_TabDisplay`, `Btn_TabAudio`, `Btn_TabControls`, `Btn_TabVoice`, `Btn_TabAccessibility`, `Btn_ResetDefaults`, `Btn_ResetActiveTab`, `Btn_Close`. *(Set `bRestoreGameInputOnClose = true` when spawning in Pause Menu, `false` in Main Menu.)*
+- **Tab 0 — Display**: `Combo_WindowMode`, `Combo_Resolution`, `Check_VSync`, `Combo_FPSLimit`, `Slider_ResScale` (`Txt_ResScale`), `Combo_Quality`, `Btn_AutoDetect`, `Slider_Gamma` (`Txt_Gamma`), `Check_MotionBlur`, `Slider_FOV` (`Txt_FOV`).
+- **Tab 1 — Audio**: `Slider_Master` (`Txt_MasterVol`), `Slider_SFX` (`Txt_SFXVol`), `Slider_Music` (`Txt_MusicVol`), `Slider_Ambience` (`Txt_AmbienceVol`), `Slider_VoiceChat` (`Txt_VoiceChatVol`), `Check_MuteUnfocused`.
+- **Tab 2 — Controls**: `Slider_MouseSens` (`Txt_MouseSens`), `Check_InvertX`, `Check_InvertY`, `Combo_SprintMode`, `Combo_CrouchMode`, `Slider_CameraBob` (`Txt_CameraBob`), `Check_ShowFPS`, `Box_KeyBindings` (`VerticalBox`/`PanelWidget`), `Btn_ResetKeyBindings`.
+- **Tab 3 — Voice**: `Combo_VoiceMode`, `Slider_NoiseGate` (`Txt_NoiseGate`), `Check_SelfMute`, `ProgressBar_MicLevel`, `Combo_MicDevice`, `Combo_ChantLanguage`, `Combo_VoiceModel` (`Auto`, `Low (Fast)`, `Medium (Balanced)`, `High (Best Accuracy)`), `Combo_SkillCastMode` (`Voice (Microphone)`, `Hold to Cast (No Mic)`, `Type to Cast (No Mic)`), `Combo_VoiceTier`, `Check_UseGPU`, `Check_StreamerSafe`.
+- **Tab 4 — Accessibility**: `Check_Subtitles`, `Slider_SubScale` (`Txt_SubScale`), `Slider_ShakeScale` (`Txt_ShakeScale`), `Check_ReduceFlashes`, `Combo_Colorblind`, `Slider_ColorblindSeverity` (`Txt_ColorblindSeverity`).
+- **`WBP_KeyBindRow` (`UScrubbyKeyBindRowWidgetBase`)**: `Txt_ActionName` (`TextBlock`), `KeySelector` (`InputKeySelector`), `Btn_ResetRow` (`Button`).
+
+### Player Blueprint Hooks (`BP_PlayerFoundation`)
+- On `Event BP_OnLocalPlayerReady(LocalController)`: call `Get ScrubbySettingsSubsystem -> ApplyFOVToPlayerController(LocalController)` and bind `OnDisplaySettingsChanged` to re-apply FOV live.
+- In Look input handling: pass raw `Axis2D` through `Get ScrubbySettingsSubsystem -> ApplyLookInputSettings(RawLookInput)` before `AddControllerYawInput` / `AddControllerPitchInput`.
+- Use `GetControlsSettings().SprintMode` / `CrouchMode`, `CameraBobScale`, and `GetAccessibilitySettings().ScreenShakeScale` / `bReduceFlashes` when driving movement toggles, camera bob, and shakes.

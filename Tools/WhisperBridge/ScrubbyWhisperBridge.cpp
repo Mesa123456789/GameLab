@@ -175,10 +175,11 @@ extern "C"
 		Params.suppress_blank = true;
 		Params.suppress_nst = true;
 		Params.temperature = 0.0f;
-		Params.temperature_inc = 0.0f;
+		Params.temperature_inc = 0.2f;
 		Params.no_speech_thold = 0.75f;
-		Params.entropy_thold = 2.6f;
-		Params.max_tokens = 48;
+		Params.entropy_thold = 2.4f;
+		Params.logprob_thold = -1.0f;
+		Params.max_tokens = 32;
 		Params.print_special = false;
 		Params.print_progress = false;
 		Params.print_realtime = false;
@@ -187,12 +188,12 @@ extern "C"
 		Params.abort_callback_user_data = Instance;
 
 		// Dynamically size encoder audio_ctx to match the sliding window (~2.5-3.5s) on both GPU and CPU
-		// instead of padding every window to 30s (1500 frames), multiplying throughput with a 320-frame safe floor.
+		// instead of padding every window to 30s (1500 frames), multiplying throughput with a 448-frame safe floor.
 		{
 			const double DurationSec = static_cast<double>(num_samples) / 16000.0;
 			const int RequiredFrames = static_cast<int>(std::ceil(DurationSec * 50.0)) + 64;
 			const int RoundedCtx = ((RequiredFrames + 63) / 64) * 64;
-			const int ClampedCtx = std::clamp(RoundedCtx, 320, 1500);
+			const int ClampedCtx = std::clamp(RoundedCtx, 448, 1500);
 			Params.audio_ctx = (ClampedCtx >= 1500) ? 0 : ClampedCtx;
 		}
 

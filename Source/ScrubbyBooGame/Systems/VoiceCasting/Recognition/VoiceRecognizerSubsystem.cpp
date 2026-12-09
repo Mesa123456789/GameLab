@@ -11,6 +11,7 @@
 #include "Misc/Base64.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/Paths.h"
+#include "Systems/VoiceCasting/Matching/VoiceTextNormalizer.h"
 #include "Systems/VoiceCasting/Recognition/VoiceRecognizerBackend.h"
 #include "Systems/VoiceCasting/Recognition/WhisperLocalBackend.h"
 #include "UnrealClient.h"
@@ -102,6 +103,7 @@ void UVoiceRecognizerSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	LoadSavedCustomIncantations();
 	LoadSavedEquippedSpells();
 	LoadSavedPreferredLanguage();
+	LoadSavedCastInputMode();
 	RegisterConsoleCommands();
 
 	FString InitialModel;
@@ -184,8 +186,9 @@ void UVoiceRecognizerSubsystem::Tick(float DeltaTime)
 		{
 			InferenceStepAccumulator += DeltaTime;
 
-			if (CurrentVAD == EVoiceVADState::Speech || CurrentVAD == EVoiceVADState::Hangover)
+			if (CurrentVAD == EVoiceVADState::Speech)
 			{
+				bDispatchedHangoverPartial = false;
 				const float StepInterval = FMath::Max(0.10f, ActiveSession.InferenceStepSeconds);
 				if (InferenceStepAccumulator >= StepInterval && VAD.HasActiveUtterance(0.25f))
 				{
@@ -193,6 +196,20 @@ void UVoiceRecognizerSubsystem::Tick(float DeltaTime)
 					bDispatchedAnySinceSpeechOnset = true;
 					DispatchWindow(false);
 				}
+			}
+			else if (CurrentVAD == EVoiceVADState::Hangover)
+			{
+				if (!bDispatchedHangoverPartial && VAD.HasActiveUtterance(0.25f))
+				{
+					bDispatchedHangoverPartial = true;
+					InferenceStepAccumulator = 0.0f;
+					bDispatchedAnySinceSpeechOnset = true;
+					DispatchWindow(false);
+				}
+			}
+			else
+			{
+				bDispatchedHangoverPartial = false;
 			}
 
 			if (ActiveSession.ActivationMode == EVoiceActivationMode::ToggleToChant)
@@ -727,6 +744,7 @@ bool UVoiceRecognizerSubsystem::StartListening(const FString& LanguageCode, cons
 	InferenceStepAccumulator = 0.0f;
 	ActiveChantElapsedSeconds = 0.0f;
 	bDispatchedAnySinceSpeechOnset = false;
+	bDispatchedHangoverPartial = false;
 	LastBroadcastVADState = EVoiceVADState::Silence;
 
 	VAD.ResetUtterance();
@@ -796,6 +814,8 @@ void UVoiceRecognizerSubsystem::CompleteStopListening(bool bFlushFinal)
 	AudioCapture.SetAcceptAudio(false);
 	AudioCapture.ClearBufferedSamples();
 	bIsListening = false;
+	bDispatchedAnySinceSpeechOnset = false;
+	bDispatchedHangoverPartial = false;
 
 	if (bFlushFinal)
 	{
@@ -839,6 +859,8 @@ void UVoiceRecognizerSubsystem::CompleteStopListening(bool bFlushFinal)
 
 void UVoiceRecognizerSubsystem::CancelListening()
 {
+	bDispatchedAnySinceSpeechOnset = false;
+	bDispatchedHangoverPartial = false;
 	StopListening(false);
 	VAD.ResetUtterance();
 }
@@ -872,6 +894,17 @@ void UVoiceRecognizerSubsystem::SetDebugOverlayEnabled(bool bEnabled)
 	}
 }
 
+void UVoiceRecognizerSubsystem::SetMicTestMeteringEnabled(bool bEnabled)
+{
+	bMicTestMeteringEnabled = bEnabled;
+	AudioCapture.SetMeteringEnabled(bEnabled);
+
+	if (bEnabled && !IsRunningDedicatedServer() && !AudioCapture.IsCapturing() && !AudioCapture.IsOpening())
+	{
+		AudioCapture.EnsureStreamOpenAsync(SelectedInputDeviceIndex);
+	}
+}
+
 bool UVoiceRecognizerSubsystem::IsBackendReady() const
 {
 	const IVoiceRecognizerBackend* Active = GetActiveBackend();
@@ -880,12 +913,12 @@ bool UVoiceRecognizerSubsystem::IsBackendReady() const
 
 float UVoiceRecognizerSubsystem::GetCurrentMicLevelNormalized() const
 {
-	return bIsListening ? AudioCapture.GetCurrentNormalizedLevel() : 0.0f;
+	return (bIsListening || bMicTestMeteringEnabled) ? AudioCapture.GetCurrentNormalizedLevel() : 0.0f;
 }
 
 float UVoiceRecognizerSubsystem::GetCurrentMicDb() const
 {
-	return bIsListening ? AudioCapture.GetCurrentMicDb() : -96.0f;
+	return (bIsListening || bMicTestMeteringEnabled) ? AudioCapture.GetCurrentMicDb() : -96.0f;
 }
 
 FVoiceBackendMetrics UVoiceRecognizerSubsystem::GetBackendMetrics() const
@@ -965,23 +998,37 @@ void UVoiceRecognizerSubsystem::NormalizeAndPadAudioForWhisper(TArray<float>& In
 
 void UVoiceRecognizerSubsystem::HandleBackendTranscript(const FVoiceTranscriptPacket& Packet)
 {
-	if (!Packet.bRejectedAsSilence && !Packet.RawText.IsEmpty())
+	FVoiceTranscriptPacket EffectivePacket = Packet;
+	if (!EffectivePacket.bRejectedAsSilence && !EffectivePacket.RawText.IsEmpty()
+		&& FVoiceTextNormalizer::IsDegenerateRepetitionHallucination(EffectivePacket.RawText))
 	{
-		LastTranscript = Packet;
+		UE_LOG(
+			LogScrubbyVoiceCasting,
+			Warning,
+			TEXT("Rejected degenerate Whisper repetition hallucination (%d chars): '%s'"),
+			EffectivePacket.RawText.Len(),
+			*EffectivePacket.RawText.Left(32));
+		EffectivePacket.RawText.Reset();
+		EffectivePacket.bRejectedAsSilence = true;
+	}
+
+	if (!EffectivePacket.bRejectedAsSilence && !EffectivePacket.RawText.IsEmpty())
+	{
+		LastTranscript = EffectivePacket;
 		UE_LOG(
 			LogScrubbyVoiceCasting,
 			Log,
 			TEXT("[%s | %s | %.0f ms | NoSpeech=%.2f] %s"),
-			*Packet.LanguageCode,
-			Packet.bIsFinal ? TEXT("FINAL") : TEXT("PARTIAL"),
-			Packet.InferenceMs,
-			Packet.NoSpeechProb,
-			*Packet.RawText);
+			*EffectivePacket.LanguageCode,
+			EffectivePacket.bIsFinal ? TEXT("FINAL") : TEXT("PARTIAL"),
+			EffectivePacket.InferenceMs,
+			EffectivePacket.NoSpeechProb,
+			*EffectivePacket.RawText);
 
 		if (bHasActiveTestChant && !ActiveTestTracker.IsTerminated())
 		{
 			TArray<FVoiceChantTrackerEvent> Events;
-			ActiveTestTracker.ProcessTranscript(Packet.RawText, Packet.bIsFinal, Events);
+			ActiveTestTracker.ProcessTranscript(EffectivePacket.RawText, EffectivePacket.bIsFinal, Events);
 			for (const FVoiceChantTrackerEvent& Ev : Events)
 			{
 				UE_LOG(LogScrubbyVoiceCasting, Log, TEXT("  [TestChant Event=%d] Token='%s' Sim=%.2f Power=%.2fx Fails=%d"),
@@ -990,7 +1037,7 @@ void UVoiceRecognizerSubsystem::HandleBackendTranscript(const FVoiceTranscriptPa
 		}
 	}
 
-	OnTranscriptReceived.Broadcast(Packet);
+	OnTranscriptReceived.Broadcast(EffectivePacket);
 }
 
 void UVoiceRecognizerSubsystem::Debug_StartTestChant(const FString& LanguageCode, const FString& Incantation, const FString& OptionalReadingHint)
@@ -1063,6 +1110,7 @@ void UVoiceRecognizerSubsystem::LoadSavedCustomIncantations()
 	TArray<FString> RawEntries;
 	GConfig->GetArray(TEXT("VoiceCasting.CustomIncantations"), TEXT("Entries"), RawEntries, GGameUserSettingsIni);
 
+	bool bPurgedPoisonedReading = false;
 	for (const FString& Line : RawEntries)
 	{
 		TArray<FString> Parts;
@@ -1090,12 +1138,24 @@ void UVoiceRecognizerSubsystem::LoadSavedCustomIncantations()
 		if (ReadingBytes.Num() > 0)
 		{
 			Entry.ReadingHint = FString(FUTF8ToTCHAR(reinterpret_cast<const ANSICHAR*>(ReadingBytes.GetData()), ReadingBytes.Num()));
+			if (FVoiceTextNormalizer::IsDegenerateRepetitionHallucination(Entry.ReadingHint))
+			{
+				UE_LOG(LogScrubbyVoiceCasting, Warning, TEXT("Cleared poisoned repetition ReadingHint for '%s' (%s)."),
+					*Entry.SpellId.ToString(), *Entry.LanguageCode.ToString());
+				Entry.ReadingHint.Reset();
+				bPurgedPoisonedReading = true;
+			}
 		}
 
 		if (!Entry.SpellId.IsNone() && !Entry.CustomText.IsEmpty())
 		{
 			SavedCustomIncantations.Add(MoveTemp(Entry));
 		}
+	}
+
+	if (bPurgedPoisonedReading)
+	{
+		PersistCustomIncantations();
 	}
 
 	if (SavedCustomIncantations.Num() > 0)
@@ -1287,6 +1347,44 @@ void UVoiceRecognizerSubsystem::SavePreferredLanguage()
 	}
 
 	GConfig->SetString(TEXT("VoiceCasting"), TEXT("PreferredLanguage"), *PreferredLanguageCode.ToString(), GGameUserSettingsIni);
+	GConfig->Flush(false, GGameUserSettingsIni);
+}
+
+void UVoiceRecognizerSubsystem::SetPreferredCastInputMode(EVoiceCastInputMode NewMode)
+{
+	if (PreferredCastInputMode == NewMode)
+	{
+		return;
+	}
+
+	PreferredCastInputMode = NewMode;
+	SaveCastInputMode();
+	OnPreferredCastInputModeChanged.Broadcast(PreferredCastInputMode);
+}
+
+void UVoiceRecognizerSubsystem::LoadSavedCastInputMode()
+{
+	PreferredCastInputMode = EVoiceCastInputMode::Voice;
+	if (!GConfig)
+	{
+		return;
+	}
+
+	int32 ModeInt = 0;
+	if (GConfig->GetInt(TEXT("ScrubbyBoo.VoiceCasting"), TEXT("PreferredCastInputMode"), ModeInt, GGameUserSettingsIni))
+	{
+		PreferredCastInputMode = static_cast<EVoiceCastInputMode>(FMath::Clamp(ModeInt, 0, 2));
+	}
+}
+
+void UVoiceRecognizerSubsystem::SaveCastInputMode()
+{
+	if (!GConfig)
+	{
+		return;
+	}
+
+	GConfig->SetInt(TEXT("ScrubbyBoo.VoiceCasting"), TEXT("PreferredCastInputMode"), static_cast<int32>(PreferredCastInputMode), GGameUserSettingsIni);
 	GConfig->Flush(false, GGameUserSettingsIni);
 }
 

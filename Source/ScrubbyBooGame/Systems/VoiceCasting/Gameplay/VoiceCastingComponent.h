@@ -284,6 +284,10 @@ public:
 	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|VoiceCasting")
 	bool IsActivelyChanting() const;
 
+	/** Returns the latest raw transcript heard during the active or most recent chant (for HUD/Spellbook testing). */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|VoiceCasting")
+	FString GetLastHeardTranscript() const { return LastLocalTranscriptText; }
+
 	/** Estimates syllable count for EN/TH/JA text to scale Push Spell range (2-4=2m, 5-8=3m, 9-19=5m, 20+=8m). */
 	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|VoiceCasting")
 	static int32 EstimateSyllableCount(const FString& Text, FName LanguageCode = NAME_None);
@@ -377,9 +381,17 @@ protected:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting", meta = (ClampMin = "0.0", ClampMax = "30.0"))
 	float MinimumCastCooldownSeconds = 8.0f;
 
-	/** Pre-advance the teleprompter to the next line when this many tokens remain on the current line. */
+	/** Pre-advance the teleprompter to the next line when this many tokens remain on the current line (ignored when bRevealLineColorsOnlyOnLineComplete is true). */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting", meta = (ClampMin = "0", ClampMax = "6"))
 	int32 TeleprompterPreAdvanceTokens = 1;
+
+	/** When true, words stay neutral white while speaking and reveal Green/Red only after the whole line finishes. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting")
+	bool bRevealLineColorsOnlyOnLineComplete = true;
+
+	/** Seconds to display a completed line's Green/Red word feedback before advancing to the next line. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting", meta = (ClampMin = "0.0", ClampMax = "1.5"))
+	float LineResultHoldDuration = 0.4f;
 
 	/** Replicated live chant progress synchronized to all clients. */
 	UPROPERTY(ReplicatedUsing = OnRep_ChantState, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting")
@@ -465,6 +477,7 @@ private:
 
 	void HandleServerChantTimeout();
 	void HandleLocalFlushTimeout();
+	void HandleLineResultHoldElapsed();
 	void HandleLocalNoMicHoldComplete();
 	void HandleCalibrationTimeout();
 	void FinishCalibrationSession(bool bSuccess);
@@ -507,7 +520,8 @@ private:
 		int32 MaxMistakesPerLine,
 		int32 MinSyllablesPerLine,
 		int32 MinWordsPerLine,
-		bool bSoftenShortFillers);
+		bool bSoftenShortFillers,
+		int32 CommittedTokenCount = INDEX_NONE);
 
 	// Local owning-client state
 	FChantFuzzyTracker LocalTracker;
@@ -523,6 +537,8 @@ private:
 	TArray<FString> ActiveLocalLines;
 	TArray<int32> ActiveLocalLineEndTokenIndices;
 	int32 ActiveLocalLineIndex = 0;
+	int32 HoldingResultLineIndex = INDEX_NONE;
+	int32 PendingNextLineIndex = INDEX_NONE;
 	int32 LastBroadcastChantTier = 0;
 	int32 LastBroadcastActiveLineTokensIndex = INDEX_NONE;
 	TArray<EVoiceTokenState> LastBroadcastActiveLineStates;
@@ -531,6 +547,7 @@ private:
 	float LocalNoMicHoldDuration = 2.0f;
 	TWeakObjectPtr<UVoiceRecognizerSubsystem> BoundRecognizerSubsystem;
 	FTimerHandle LocalFlushTimeoutHandle;
+	FTimerHandle LineResultHoldTimerHandle;
 	FTimerHandle LocalNoMicHoldTimerHandle;
 	FTimerHandle InitialSyncTimerHandle;
 	bool bHasSyncedSavedIncantations = false;

@@ -77,6 +77,12 @@ public:
 	/** Returns true for short grammatical filler words ("the", "of", "a", "の", "ที่") that ASR may drop. */
 	static bool IsShortFillerToken(const FString& NormalizedToken, const FString& LanguageCode = TEXT(""));
 
+	/** Strips silent Thai karan clusters (e.g. "พระสงฆ์" -> "พระสง", "จันทร์" -> "จัน") for phonetic comparison. */
+	static FString StripThaiKaranClusters(const FString& NormalizedThai);
+
+	/** Returns true when Whisper output is a degenerate character-repetition hallucination (e.g. "คคคคคคคค"). */
+	static bool IsDegenerateRepetitionHallucination(const FString& RawText);
+
 private:
 	static bool IsZeroWidthOrControl(TCHAR Ch);
 	static bool IsStrippablePunctuation(TCHAR Ch);

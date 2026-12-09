@@ -281,7 +281,30 @@ void FVoiceAudioCapture::OnAudioCaptureCallback(
 
 	if (!bAcceptAudio.load(std::memory_order_acquire))
 	{
-		CurrentMicDb.store(-96.0f, std::memory_order_relaxed);
+		if (!bMeteringEnabled.load(std::memory_order_acquire))
+		{
+			CurrentMicDb.store(-96.0f, std::memory_order_relaxed);
+			return;
+		}
+
+		// Passive Settings mic test bar metering: compute mono RMS directly with zero resampling or ring buffer writes.
+		double MeterSumSq = 0.0;
+		const float InvChannels = 1.0f / static_cast<float>(NumChannels);
+		for (int32 FrameIdx = 0; FrameIdx < NumFrames; ++FrameIdx)
+		{
+			float MonoSample = 0.0f;
+			const int32 BaseIdx = FrameIdx * NumChannels;
+			for (int32 Ch = 0; Ch < NumChannels; ++Ch)
+			{
+				MonoSample += InAudio[BaseIdx + Ch];
+			}
+			MonoSample *= InvChannels;
+			MeterSumSq += static_cast<double>(MonoSample) * static_cast<double>(MonoSample);
+		}
+
+		const float Rms = FMath::Sqrt(static_cast<float>(MeterSumSq / static_cast<double>(NumFrames)));
+		const float Db = (Rms > 1e-6f) ? (20.0f * FMath::LogX(10.0f, Rms)) : -96.0f;
+		CurrentMicDb.store(FMath::Clamp(Db, -96.0f, 0.0f), std::memory_order_relaxed);
 		return;
 	}
 

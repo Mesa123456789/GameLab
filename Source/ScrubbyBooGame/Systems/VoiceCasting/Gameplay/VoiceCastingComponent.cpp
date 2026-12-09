@@ -90,6 +90,7 @@ void UVoiceCastingComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	{
 		World->GetTimerManager().ClearTimer(ServerChantTimeoutHandle);
 		World->GetTimerManager().ClearTimer(LocalFlushTimeoutHandle);
+		World->GetTimerManager().ClearTimer(LineResultHoldTimerHandle);
 		World->GetTimerManager().ClearTimer(LocalNoMicHoldTimerHandle);
 		World->GetTimerManager().ClearTimer(CalibrationFlushTimeoutHandle);
 		World->GetTimerManager().ClearTimer(InitialSyncTimerHandle);
@@ -321,7 +322,9 @@ bool UVoiceCastingComponent::GetEffectiveIncantation(FName SpellId, FName Langua
 			if (Entry.LanguageCode == TargetLang || Entry.LanguageCode.IsNone())
 			{
 				OutText = Entry.CustomText;
-				OutReadingHint = Entry.ReadingHint;
+				OutReadingHint = FVoiceTextNormalizer::IsDegenerateRepetitionHallucination(Entry.ReadingHint)
+					? FString()
+					: Entry.ReadingHint;
 				return true;
 			}
 		}
@@ -531,7 +534,14 @@ bool UVoiceCastingComponent::ValidateAndBeginLocalSession(
 
 	OnChantStarted.Broadcast(SpellId, DisplayTokens, OutEffectiveLang);
 
+	if (UWorld* World = GetWorld())
+	{
+		World->GetTimerManager().ClearTimer(LineResultHoldTimerHandle);
+	}
+
 	ActiveLocalLineIndex = 0;
+	HoldingResultLineIndex = INDEX_NONE;
+	PendingNextLineIndex = INDEX_NONE;
 	LastBroadcastChantTier = -1;
 	LastBroadcastActiveLineTokensIndex = INDEX_NONE;
 	LastBroadcastActiveLineStates.Reset();
@@ -560,8 +570,7 @@ bool UVoiceCastingComponent::BeginChant(FName SpellId, FName LanguageCodeOverrid
 			Subsystem->ConfigureVAD(Rules->VADConfig);
 		}
 		const EVoiceActivationMode Mode = Rules ? Rules->DefaultActivationMode : EVoiceActivationMode::PushToChant;
-		const FString PromptHint = FormatWhisperPromptHint(LocalTracker.GetTokens(), IncantationText);
-		Subsystem->StartListening(EffectiveLang.ToString(), PromptHint, Mode);
+		Subsystem->StartListening(EffectiveLang.ToString(), TEXT(""), Mode);
 	}
 
 	return true;
@@ -574,7 +583,29 @@ bool UVoiceCastingComponent::BeginActiveSpellChant(FName LanguageCodeOverride)
 	{
 		return false;
 	}
-	return BeginChant(ActiveSpell, LanguageCodeOverride);
+
+	EVoiceCastInputMode CastMode = EVoiceCastInputMode::Voice;
+	if (const UWorld* World = GetWorld())
+	{
+		if (const UGameInstance* GI = World->GetGameInstance())
+		{
+			if (const UVoiceRecognizerSubsystem* Subsystem = GI->GetSubsystem<UVoiceRecognizerSubsystem>())
+			{
+				CastMode = Subsystem->GetPreferredCastInputMode();
+			}
+		}
+	}
+
+	switch (CastMode)
+	{
+	case EVoiceCastInputMode::NoMicHold:
+		return BeginNoMicHoldCast(ActiveSpell, LanguageCodeOverride);
+	case EVoiceCastInputMode::NoMicTyped:
+		return BeginNoMicTypedChant(ActiveSpell, LanguageCodeOverride);
+	case EVoiceCastInputMode::Voice:
+	default:
+		return BeginChant(ActiveSpell, LanguageCodeOverride);
+	}
 }
 
 TArray<UVoiceSpellDefinitionDataAsset*> UVoiceCastingComponent::GetAllAvailableSpells() const
@@ -954,7 +985,18 @@ void UVoiceCastingComponent::ProcessTrackerEvents(const TArray<FVoiceChantTracke
 
 void UVoiceCastingComponent::EndChant(bool bFlushFinal)
 {
-	if (!IsOwnerLocallyControlled() || !bLocalChantActive || ActiveLocalInputMode != EVoiceCastInputMode::Voice)
+	if (!IsOwnerLocallyControlled() || !bLocalChantActive)
+	{
+		return;
+	}
+
+	if (ActiveLocalInputMode == EVoiceCastInputMode::NoMicHold)
+	{
+		EndNoMicHoldCast();
+		return;
+	}
+
+	if (ActiveLocalInputMode != EVoiceCastInputMode::Voice)
 	{
 		return;
 	}
@@ -1027,6 +1069,10 @@ void UVoiceCastingComponent::SetCustomIncantation(const FVoiceCustomIncantationE
 	FVoiceCustomIncantationEntry CleanEntry = Entry;
 	CleanEntry.CustomText = SanitizeIncantationText(Entry.CustomText).Left(MaxCustomIncantationChars);
 	CleanEntry.ReadingHint = SanitizeIncantationText(Entry.ReadingHint).Left(MaxCustomIncantationChars);
+	if (FVoiceTextNormalizer::IsDegenerateRepetitionHallucination(CleanEntry.ReadingHint))
+	{
+		CleanEntry.ReadingHint.Reset();
+	}
 	if (CleanEntry.LanguageCode.IsNone())
 	{
 		CleanEntry.LanguageCode = GetActiveLanguageCode();
@@ -1070,6 +1116,20 @@ void UVoiceCastingComponent::SetCustomIncantationLines(FName SpellId, const TArr
 	Entry.CustomText = JoinIncantationLines(CappedLines);
 	Entry.ReadingHint = ReadingHint;
 	Entry.LanguageCode = ResolveEffectiveLanguageCode(LanguageCodeOverride);
+
+	if (Entry.ReadingHint.IsEmpty())
+	{
+		for (const FVoiceCustomIncantationEntry& Existing : CustomIncantations)
+		{
+			if (Existing.SpellId == Entry.SpellId && Existing.LanguageCode == Entry.LanguageCode
+				&& Existing.CustomText == Entry.CustomText && !Existing.ReadingHint.IsEmpty())
+			{
+				Entry.ReadingHint = Existing.ReadingHint;
+				break;
+			}
+		}
+	}
+
 	SetCustomIncantation(Entry);
 }
 
@@ -1189,7 +1249,8 @@ int32 UVoiceCastingComponent::EvaluateCleanLinesCompleted(
 	int32 MaxMistakesPerLine,
 	int32 MinSyllablesPerLine,
 	int32 MinWordsPerLine,
-	bool bSoftenShortFillers)
+	bool bSoftenShortFillers,
+	int32 CommittedTokenCount)
 {
 	if (Lines.IsEmpty() || LineEndTokenIndices.Num() != Lines.Num() || Tokens.IsEmpty())
 	{
@@ -1225,6 +1286,10 @@ int32 UVoiceCastingComponent::EvaluateCleanLinesCompleted(
 		if (LineTokenCount <= 0)
 		{
 			continue;
+		}
+		if (CommittedTokenCount != INDEX_NONE && CommittedTokenCount < LineEnd)
+		{
+			break;
 		}
 
 		int32 LineMatchedTokens = 0;
@@ -1262,7 +1327,7 @@ int32 UVoiceCastingComponent::EvaluateCleanLinesCompleted(
 
 		const int32 LineSyllables = EstimateSyllableCount(LineMatchedText, LanguageCode);
 		const bool bSingleLineOneWordFallback = (Lines.Num() == 1 && LineIdx == 0 && LineTokenCount == 1 && LineMatchedTokens == 1 && LineSyllables >= 2);
-		const bool bEnoughWords = bSingleLineOneWordFallback || (LineMatchedTokens >= MinWordsPerLine && (LineMatchedTokens * 2) >= LineTokenCount);
+		const bool bEnoughWords = bSingleLineOneWordFallback || (LineMatchedTokens >= MinWordsPerLine && (LineMatchedTokens * 4) >= (LineTokenCount * 3));
 		const bool bEnoughSyllables = (LineSyllables >= MinSyllablesPerLine) || bSingleLineOneWordFallback;
 		if (bEnoughWords && bEnoughSyllables && LineMistakes <= MaxMistakesPerLine)
 		{
@@ -1286,6 +1351,7 @@ int32 UVoiceCastingComponent::GetCurrentCleanLinesCompleted() const
 	const int32 MinWordsPerLine = Rules ? Rules->MinWordsPerLine : 2;
 	const bool bSoftenFillers = Rules ? Rules->MatchConfig.bSoftenShortFillerFailures : true;
 
+	const int32 CommittedCount = LocalTracker.IsTerminated() ? INDEX_NONE : LocalTracker.GetCommittedTargetIndex();
 	return EvaluateCleanLinesCompleted(
 		ActiveLocalLines,
 		ActiveLocalLineEndTokenIndices,
@@ -1295,7 +1361,8 @@ int32 UVoiceCastingComponent::GetCurrentCleanLinesCompleted() const
 		MaxMistakesPerLine,
 		MinSyllablesPerLine,
 		MinWordsPerLine,
-		bSoftenFillers);
+		bSoftenFillers,
+		CommittedCount);
 }
 
 float UVoiceCastingComponent::GetCurrentLinePowerMultiplier() const
@@ -1336,52 +1403,43 @@ int32 UVoiceCastingComponent::GetCurrentMatchedTier() const
 TArray<FVoiceChantToken> UVoiceCastingComponent::GetActiveLineTokens() const
 {
 	TArray<FVoiceChantToken> OutTokens;
-	if (!bLocalChantActive || !ActiveLocalLineEndTokenIndices.IsValidIndex(ActiveLocalLineIndex))
+	const int32 DisplayLineIdx = (HoldingResultLineIndex != INDEX_NONE) ? HoldingResultLineIndex : ActiveLocalLineIndex;
+	if (!bLocalChantActive || !ActiveLocalLineEndTokenIndices.IsValidIndex(DisplayLineIdx))
 	{
 		return OutTokens;
 	}
 
 	const TArray<FVoiceChantToken>& AllTokens = LocalTracker.GetTokens();
-	const int32 LineStart = (ActiveLocalLineIndex > 0) ? ActiveLocalLineEndTokenIndices[ActiveLocalLineIndex - 1] : 0;
-	const int32 LineEnd = FMath::Min(ActiveLocalLineEndTokenIndices[ActiveLocalLineIndex], AllTokens.Num());
+	const int32 LineStart = (DisplayLineIdx > 0) ? ActiveLocalLineEndTokenIndices[DisplayLineIdx - 1] : 0;
+	const int32 LineEnd = FMath::Min(ActiveLocalLineEndTokenIndices[DisplayLineIdx], AllTokens.Num());
 	if (LineEnd <= LineStart)
 	{
 		return OutTokens;
 	}
 
+	const bool bRevealColors = !bRevealLineColorsOnlyOnLineComplete
+		|| (HoldingResultLineIndex != INDEX_NONE)
+		|| LocalTracker.IsTerminated();
+
 	OutTokens.Reserve(LineEnd - LineStart);
 	for (int32 Idx = LineStart; Idx < LineEnd; ++Idx)
 	{
-		OutTokens.Add(AllTokens[Idx]);
-	}
-
-	const UVoiceRecognizerSubsystem* Subsystem = BoundRecognizerSubsystem.Get();
-	if (ActiveLocalInputMode == EVoiceCastInputMode::Voice
-		&& Subsystem
-		&& Subsystem->GetCurrentVADState() == EVoiceVADState::Speech)
-	{
-		bool bHasInProgress = false;
-		for (const FVoiceChantToken& Tok : OutTokens)
+		FVoiceChantToken TokenCopy = AllTokens[Idx];
+		if (!bRevealColors)
 		{
-			if (Tok.State == EVoiceTokenState::InProgress)
-			{
-				bHasInProgress = true;
-				break;
-			}
+			TokenCopy.State = EVoiceTokenState::Pending;
 		}
-
-		if (!bHasInProgress)
+		else if (bRevealLineColorsOnlyOnLineComplete)
 		{
-			const int32 CommittedIdx = LocalTracker.GetCommittedTargetIndex();
-			for (FVoiceChantToken& Tok : OutTokens)
-			{
-				if (Tok.Index >= CommittedIdx && Tok.State == EVoiceTokenState::Pending)
-				{
-					Tok.State = EVoiceTokenState::InProgress;
-					break;
-				}
-			}
+			TokenCopy.State = (TokenCopy.State == EVoiceTokenState::Correct)
+				? EVoiceTokenState::Correct
+				: EVoiceTokenState::Wrong;
 		}
+		else if (TokenCopy.State == EVoiceTokenState::InProgress)
+		{
+			TokenCopy.State = EVoiceTokenState::Pending;
+		}
+		OutTokens.Add(MoveTemp(TokenCopy));
 	}
 
 	return OutTokens;
@@ -1396,7 +1454,6 @@ FLinearColor UVoiceCastingComponent::GetTokenStateColor(EVoiceTokenState State)
 	case EVoiceTokenState::Wrong:
 		return FLinearColor(0.95f, 0.22f, 0.22f, 1.0f);
 	case EVoiceTokenState::InProgress:
-		return FLinearColor(1.00f, 0.85f, 0.25f, 1.0f);
 	case EVoiceTokenState::Pending:
 	default:
 		return FLinearColor(0.92f, 0.92f, 0.92f, 1.0f);
@@ -1411,14 +1468,17 @@ void UVoiceCastingComponent::UpdateLocalChantLineProgress(bool bForceBroadcast)
 	}
 
 	const int32 CommittedIdx = LocalTracker.GetCommittedTargetIndex();
-	int32 NewLineIdx = ActiveLocalLineIndex;
+	const int32 SearchStartLine = (HoldingResultLineIndex != INDEX_NONE) ? HoldingResultLineIndex : ActiveLocalLineIndex;
+	int32 NewLineIdx = SearchStartLine;
 	while (ActiveLocalLineEndTokenIndices.IsValidIndex(NewLineIdx)
 		&& NewLineIdx + 1 < ActiveLocalLines.Num())
 	{
 		const int32 LineStartToken = (NewLineIdx > 0) ? ActiveLocalLineEndTokenIndices[NewLineIdx - 1] : 0;
 		const int32 LineEndToken = ActiveLocalLineEndTokenIndices[NewLineIdx];
 		const int32 LineTokenCount = FMath::Max(1, LineEndToken - LineStartToken);
-		const int32 EffectivePreAdvance = FMath::Min(TeleprompterPreAdvanceTokens, FMath::Max(0, LineTokenCount - 1));
+		const int32 EffectivePreAdvance = bRevealLineColorsOnlyOnLineComplete
+			? 0
+			: FMath::Min(TeleprompterPreAdvanceTokens, FMath::Max(0, LineTokenCount - 1));
 		const int32 AdvanceThreshold = LineEndToken - EffectivePreAdvance;
 		if (CommittedIdx < AdvanceThreshold)
 		{
@@ -1427,6 +1487,44 @@ void UVoiceCastingComponent::UpdateLocalChantLineProgress(bool bForceBroadcast)
 		++NewLineIdx;
 	}
 	NewLineIdx = FMath::Clamp(NewLineIdx, 0, ActiveLocalLines.Num() - 1);
+
+	if (HoldingResultLineIndex != INDEX_NONE)
+	{
+		if (NewLineIdx > HoldingResultLineIndex)
+		{
+			PendingNextLineIndex = FMath::Max(PendingNextLineIndex, NewLineIdx);
+		}
+		return;
+	}
+
+	if (!bForceBroadcast
+		&& bRevealLineColorsOnlyOnLineComplete
+		&& LineResultHoldDuration > 0.0f
+		&& NewLineIdx > ActiveLocalLineIndex
+		&& !LocalTracker.IsTerminated())
+	{
+		if (UWorld* World = GetWorld())
+		{
+			HoldingResultLineIndex = ActiveLocalLineIndex;
+			PendingNextLineIndex = NewLineIdx;
+			World->GetTimerManager().SetTimer(
+				LineResultHoldTimerHandle,
+				this,
+				&UVoiceCastingComponent::HandleLineResultHoldElapsed,
+				LineResultHoldDuration,
+				false);
+
+			const TArray<FVoiceChantToken> HeldTokens = GetActiveLineTokens();
+			LastBroadcastActiveLineTokensIndex = HoldingResultLineIndex;
+			LastBroadcastActiveLineStates.Reset(HeldTokens.Num());
+			for (const FVoiceChantToken& Tok : HeldTokens)
+			{
+				LastBroadcastActiveLineStates.Add(Tok.State);
+			}
+			OnActiveLineTokensUpdated.Broadcast(HoldingResultLineIndex, HeldTokens);
+			return;
+		}
+	}
 
 	const int32 CurrentTier = GetCurrentMatchedTier();
 	const bool bLineOrTierChanged = bForceBroadcast || NewLineIdx != ActiveLocalLineIndex || CurrentTier != LastBroadcastChantTier;
@@ -1475,6 +1573,23 @@ void UVoiceCastingComponent::UpdateLocalChantLineProgress(bool bForceBroadcast)
 		}
 		OnActiveLineTokensUpdated.Broadcast(ActiveLocalLineIndex, ActiveTokens);
 	}
+}
+
+void UVoiceCastingComponent::HandleLineResultHoldElapsed()
+{
+	HoldingResultLineIndex = INDEX_NONE;
+	if (!bLocalChantActive)
+	{
+		PendingNextLineIndex = INDEX_NONE;
+		return;
+	}
+
+	if (PendingNextLineIndex != INDEX_NONE && !ActiveLocalLines.IsEmpty())
+	{
+		ActiveLocalLineIndex = FMath::Clamp(PendingNextLineIndex, 0, ActiveLocalLines.Num() - 1);
+	}
+	PendingNextLineIndex = INDEX_NONE;
+	UpdateLocalChantLineProgress(true);
 }
 
 void UVoiceCastingComponent::SyncSavedCustomIncantationsToServer()
@@ -1826,20 +1941,35 @@ bool UVoiceCastingComponent::EvaluateLocalEarlyReleaseEligibility() const
 
 void UVoiceCastingComponent::FinishLocalChantSession(bool bSendCompletionToServer, bool bClientSucceeded)
 {
-	if (bSendCompletionToServer)
+	if (UWorld* World = GetWorld())
 	{
-		UpdateLocalChantLineProgress(false);
+		World->GetTimerManager().ClearTimer(LocalFlushTimeoutHandle);
+		World->GetTimerManager().ClearTimer(LineResultHoldTimerHandle);
+		World->GetTimerManager().ClearTimer(LocalNoMicHoldTimerHandle);
+	}
+
+	if (PendingNextLineIndex != INDEX_NONE && !ActiveLocalLines.IsEmpty())
+	{
+		ActiveLocalLineIndex = FMath::Clamp(PendingNextLineIndex, 0, ActiveLocalLines.Num() - 1);
+	}
+	HoldingResultLineIndex = INDEX_NONE;
+	PendingNextLineIndex = INDEX_NONE;
+
+	if (bSendCompletionToServer && bLocalChantActive && !ActiveLocalLines.IsEmpty())
+	{
+		// Jump to the final line that has active tokens (or ActiveLocalLineIndex) and flash Green/Red before completing.
+		HoldingResultLineIndex = ActiveLocalLineIndex;
+		const TArray<FVoiceChantToken> FinalTokens = GetActiveLineTokens();
+		HoldingResultLineIndex = INDEX_NONE;
+		if (FinalTokens.Num() > 0)
+		{
+			OnActiveLineTokensUpdated.Broadcast(ActiveLocalLineIndex, FinalTokens);
+		}
 	}
 
 	const bool bResolvedSuccess = bSendCompletionToServer
 		? (bClientSucceeded || EvaluateLocalEarlyReleaseEligibility())
 		: bClientSucceeded;
-
-	if (UWorld* World = GetWorld())
-	{
-		World->GetTimerManager().ClearTimer(LocalFlushTimeoutHandle);
-		World->GetTimerManager().ClearTimer(LocalNoMicHoldTimerHandle);
-	}
 
 	const uint8 FinishedSession = ActiveLocalSessionId;
 	const FName FinishedSpell = ActiveLocalSpellId;

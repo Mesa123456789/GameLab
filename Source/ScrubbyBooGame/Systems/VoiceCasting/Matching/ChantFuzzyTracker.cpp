@@ -15,11 +15,13 @@ void FChantFuzzyTracker::StartChant(
 	LanguageCode = InLanguageCode.IsEmpty() ? TEXT("en") : InLanguageCode.ToLower();
 	CurrentSpellPower = Config.BaseSpellPower;
 	Tokens = FVoiceTextNormalizer::TokenizeIncantation(RawIncantation, LanguageCode, OptionalReadingHint);
+	FullNormalizedReading = FVoiceTextNormalizer::NormalizeString(OptionalReadingHint, LanguageCode);
 }
 
 void FChantFuzzyTracker::Reset()
 {
 	Tokens.Reset();
+	FullNormalizedReading.Reset();
 	CreditedUniqueTokens.Reset();
 	CommittedTargetIdx = 0;
 	ConsumedClusterIdx = 0;
@@ -132,16 +134,17 @@ void FChantFuzzyTracker::ProcessTranscriptInternal(const FString& RawTranscript,
 		// Re-anchor ConsumedClusterIdx whenever Whisper's sliding audio window shifts forward or shrinks.
 		const bool bNextMatchesFromCursor = (CommittedTargetIdx < Tokens.Num())
 			&& (ConsumedClusterIdx < AllClusters.Num())
-			&& (FindBestMatchForToken(Tokens[CommittedTargetIdx], WordSpans, AllClusters, ConsumedClusterIdx).Similarity >= Config.MatchSimilarityThreshold);
+			&& (FindBestMatchForToken(Tokens[CommittedTargetIdx], WordSpans, AllClusters, ConsumedClusterIdx).Similarity >= GetEffectiveThreshold(Tokens[CommittedTargetIdx].ScriptKind));
 
 		if (ConsumedClusterIdx >= AllClusters.Num() || !bNextMatchesFromCursor)
 		{
+			const float PrevThreshold = GetEffectiveThreshold(Tokens[CommittedTargetIdx - 1].ScriptKind);
 			const FCandidateMatch PrevMatch = FindBestMatchForToken(Tokens[CommittedTargetIdx - 1], WordSpans, AllClusters, 0);
-			if (PrevMatch.Similarity >= Config.MatchSimilarityThreshold && PrevMatch.EndClusterIdx < ConsumedClusterIdx)
+			if (PrevMatch.Similarity >= PrevThreshold && PrevMatch.EndClusterIdx < ConsumedClusterIdx)
 			{
 				ConsumedClusterIdx = PrevMatch.EndClusterIdx;
 			}
-			else if (ConsumedClusterIdx >= AllClusters.Num() && PrevMatch.Similarity < Config.MatchSimilarityThreshold)
+			else if (ConsumedClusterIdx >= AllClusters.Num() && PrevMatch.Similarity < PrevThreshold)
 			{
 				ConsumedClusterIdx = 0;
 			}
@@ -151,9 +154,10 @@ void FChantFuzzyTracker::ProcessTranscriptInternal(const FString& RawTranscript,
 	while (CommittedTargetIdx < Tokens.Num() && !bIsTerminated)
 	{
 		FVoiceChantToken& CurrentTarget = Tokens[CommittedTargetIdx];
+		const float TargetThreshold = GetEffectiveThreshold(CurrentTarget.ScriptKind);
 		const FCandidateMatch PrimaryMatch = FindBestMatchForToken(CurrentTarget, WordSpans, AllClusters, ConsumedClusterIdx);
 
-		if (PrimaryMatch.Similarity >= Config.MatchSimilarityThreshold)
+		if (PrimaryMatch.Similarity >= TargetThreshold)
 		{
 			CurrentTarget.State = EVoiceTokenState::Correct;
 			CurrentTarget.MatchedSimilarity = PrimaryMatch.Similarity;
@@ -184,14 +188,15 @@ void FChantFuzzyTracker::ProcessTranscriptInternal(const FString& RawTranscript,
 			int32 FoundLookaheadIdx = INDEX_NONE;
 			FCandidateMatch LookaheadMatch;
 			const int32 MaxLookIdx = FMath::Min(Tokens.Num() - 1, CommittedTargetIdx + Config.LookaheadTokens);
-			const float MinPartialLookSim = FMath::Max(Config.MatchSimilarityThreshold, 0.82f);
 
 			for (int32 LookIdx = CommittedTargetIdx + 1; LookIdx <= MaxLookIdx; ++LookIdx)
 			{
+				const float LookThreshold = GetEffectiveThreshold(Tokens[LookIdx].ScriptKind);
+				const float MinPartialLookSim = FMath::Max(LookThreshold, 0.76f);
 				const FCandidateMatch Candidate = FindBestMatchForToken(Tokens[LookIdx], WordSpans, AllClusters, ConsumedClusterIdx);
 				if (bIsFinal)
 				{
-					if (Candidate.Similarity >= Config.MatchSimilarityThreshold)
+					if (Candidate.Similarity >= LookThreshold)
 					{
 						FoundLookaheadIdx = LookIdx;
 						LookaheadMatch = Candidate;
@@ -201,8 +206,8 @@ void FChantFuzzyTracker::ProcessTranscriptInternal(const FString& RawTranscript,
 				else if (Candidate.Similarity >= MinPartialLookSim)
 				{
 					const bool bConfirmedByNextToken = (LookIdx + 1 < Tokens.Num())
-						&& (FindBestMatchForToken(Tokens[LookIdx + 1], WordSpans, AllClusters, Candidate.EndClusterIdx).Similarity >= Config.MatchSimilarityThreshold);
-					const bool bIsStrongLastToken = (LookIdx == Tokens.Num() - 1) && (Candidate.Similarity >= 0.85f);
+						&& (FindBestMatchForToken(Tokens[LookIdx + 1], WordSpans, AllClusters, Candidate.EndClusterIdx).Similarity >= GetEffectiveThreshold(Tokens[LookIdx + 1].ScriptKind));
+					const bool bIsStrongLastToken = (LookIdx == Tokens.Num() - 1) && (Candidate.Similarity >= 0.78f);
 					if (bConfirmedByNextToken || bIsStrongLastToken)
 					{
 						FoundLookaheadIdx = LookIdx;
@@ -308,12 +313,18 @@ void FChantFuzzyTracker::ProcessTranscriptInternal(const FString& RawTranscript,
 		break;
 	}
 
-	if (!bIsTerminated && CommittedTargetIdx >= Tokens.Num())
+	const bool bWouldSucceedNow = (FailureCount <= Config.MaxAllowedMistakes) && (GetAccuracyRatio() >= Config.MinCompletionRatio);
+	if (!bIsTerminated && CommittedTargetIdx >= Tokens.Num() && (bIsFinal || bWouldSucceedNow))
 	{
 		FinalizeResolution(false, OutEvents);
 	}
 	else if (!bIsTerminated && bIsFinal)
 	{
+		if (TryWholePhraseRescue(NormTranscript, OutEvents))
+		{
+			return;
+		}
+
 		// Final flush: mark remaining unmatched tokens Wrong.
 		for (int32 RemIdx = CommittedTargetIdx; RemIdx < Tokens.Num(); ++RemIdx)
 		{
@@ -477,7 +488,9 @@ float FChantFuzzyTracker::ScoreTokenAgainstText(const FVoiceChantToken& Target, 
 		BestSim = FMath::Max(BestSim, ReadingSim);
 	}
 
-	if (Config.bEnablePhoneticMatching && FVoiceTextNormalizer::SplitGraphemeClusters(Target.NormalizedText).Num() >= 4)
+	const int32 TargetClusterCount = FVoiceTextNormalizer::SplitGraphemeClusters(Target.NormalizedText).Num();
+	const int32 MinPhoneticClusters = (Target.ScriptKind == EVoiceScriptKind::Thai || Target.ScriptKind == EVoiceScriptKind::Japanese) ? 2 : 3;
+	if (Config.bEnablePhoneticMatching && TargetClusterCount >= MinPhoneticClusters)
 	{
 		const FString TargetPhon = FVoiceTextNormalizer::ComputePhoneticKey(Target.NormalizedText, LanguageCode);
 		const FString CandPhon = FVoiceTextNormalizer::ComputePhoneticKey(CandidateNorm, LanguageCode);
@@ -507,6 +520,156 @@ float FChantFuzzyTracker::ScoreTokenAgainstText(const FVoiceChantToken& Target, 
 	}
 
 	return BestSim;
+}
+
+float FChantFuzzyTracker::GetEffectiveThreshold(EVoiceScriptKind ScriptKind) const
+{
+	if (ScriptKind == EVoiceScriptKind::Thai || ScriptKind == EVoiceScriptKind::Japanese)
+	{
+		return (Config.MatchSimilarityThreshold <= 0.80f)
+			? FMath::Clamp(Config.MatchSimilarityThreshold - 0.05f, 0.55f, 0.70f)
+			: Config.MatchSimilarityThreshold;
+	}
+
+	return (Config.MatchSimilarityThreshold <= 0.80f)
+		? FMath::Clamp(Config.MatchSimilarityThreshold - 0.03f, 0.60f, 0.72f)
+		: Config.MatchSimilarityThreshold;
+}
+
+bool FChantFuzzyTracker::TryWholePhraseRescue(const FString& NormTranscript, TArray<FVoiceChantTrackerEvent>& OutEvents)
+{
+	if (NormTranscript.IsEmpty() || Tokens.Num() == 0)
+	{
+		return false;
+	}
+
+	const EVoiceScriptKind DominantScript = FVoiceTextNormalizer::DetectDominantScript(NormTranscript, LanguageCode);
+	const bool bCompactCompare = (DominantScript == EVoiceScriptKind::Thai || DominantScript == EVoiceScriptKind::Japanese);
+
+	auto CompactForCompare = [bCompactCompare](const FString& InStr) -> FString
+	{
+		return bCompactCompare ? InStr.Replace(TEXT(" "), TEXT("")) : InStr;
+	};
+
+	const FString SpokenCmp = CompactForCompare(NormTranscript);
+	if (SpokenCmp.IsEmpty())
+	{
+		return false;
+	}
+
+	float BestRescueSim = 0.0f;
+	float RequiredSim = 0.80f;
+
+	// 1. Calibrated whole-phrase alias rescue (works across arbitrary Thai/JA/bilingual segmentation).
+	if (!FullNormalizedReading.IsEmpty())
+	{
+		const FString CalibCmp = CompactForCompare(FullNormalizedReading);
+		BestRescueSim = FVoiceTextNormalizer::ComputeWeightedSimilarity(
+			CalibCmp,
+			SpokenCmp,
+			LanguageCode,
+			Config.ThaiToneMismatchCost);
+
+		if (Config.bEnablePhoneticMatching)
+		{
+			const FString CalibPhon = FVoiceTextNormalizer::ComputePhoneticKey(CalibCmp, LanguageCode);
+			const FString SpokenPhon = FVoiceTextNormalizer::ComputePhoneticKey(SpokenCmp, LanguageCode);
+			if (!CalibPhon.IsEmpty() && !SpokenPhon.IsEmpty())
+			{
+				const float PhonSim = FVoiceTextNormalizer::ComputeWeightedSimilarity(
+					CalibPhon,
+					SpokenPhon,
+					LanguageCode,
+					Config.ThaiToneMismatchCost) * Config.PhoneticMatchWeight;
+				BestRescueSim = FMath::Max(BestRescueSim, PhonSim);
+			}
+		}
+
+		RequiredSim = 0.70f;
+	}
+	else if (Tokens.Num() <= 4)
+	{
+		// 2. Uncalibrated short-phrase rescue (fixes compound Thai/JA words split differently by ICU vs Whisper).
+		FString JoinedTarget;
+		for (int32 i = 0; i < Tokens.Num(); ++i)
+		{
+			if (!bCompactCompare && i > 0)
+			{
+				JoinedTarget += TEXT(" ");
+			}
+			JoinedTarget += Tokens[i].NormalizedText;
+		}
+
+		if (FVoiceTextNormalizer::SplitGraphemeClusters(JoinedTarget).Num() >= 4)
+		{
+			BestRescueSim = FVoiceTextNormalizer::ComputeWeightedSimilarity(
+				JoinedTarget,
+				SpokenCmp,
+				LanguageCode,
+				Config.ThaiToneMismatchCost);
+
+			if (Config.bEnablePhoneticMatching)
+			{
+				const FString TargetPhon = FVoiceTextNormalizer::ComputePhoneticKey(JoinedTarget, LanguageCode);
+				const FString SpokenPhon = FVoiceTextNormalizer::ComputePhoneticKey(SpokenCmp, LanguageCode);
+				if (!TargetPhon.IsEmpty() && !SpokenPhon.IsEmpty())
+				{
+					const float PhonSim = FVoiceTextNormalizer::ComputeWeightedSimilarity(
+						TargetPhon,
+						SpokenPhon,
+						LanguageCode,
+						Config.ThaiToneMismatchCost) * Config.PhoneticMatchWeight;
+					BestRescueSim = FMath::Max(BestRescueSim, PhonSim);
+				}
+			}
+
+			RequiredSim = 0.80f;
+		}
+	}
+
+	if (BestRescueSim < RequiredSim)
+	{
+		return false;
+	}
+
+	FailureCount = 0;
+	CurrentSpellPower = Config.BaseSpellPower;
+	CreditedUniqueTokens.Reset();
+	MatchedCount = 0;
+
+	for (int32 i = 0; i < Tokens.Num(); ++i)
+	{
+		FVoiceChantToken& Tok = Tokens[i];
+		const bool bWasCorrect = (Tok.State == EVoiceTokenState::Correct);
+		const float TokenSim = bWasCorrect ? FMath::Max(Tok.MatchedSimilarity, BestRescueSim) : BestRescueSim;
+		Tok.State = EVoiceTokenState::Correct;
+		Tok.MatchedSimilarity = TokenSim;
+		if (Tok.MatchedSpokenSnippet.IsEmpty())
+		{
+			Tok.MatchedSpokenSnippet = NormTranscript;
+		}
+
+		++MatchedCount;
+		ApplyMatchedPowerBonus(Tok, TokenSim);
+
+		if (!bWasCorrect)
+		{
+			FVoiceChantTrackerEvent MatchEvent;
+			MatchEvent.EventType = EVoiceChantEventType::WordMatched;
+			MatchEvent.TokenIndex = i;
+			MatchEvent.TokenText = Tok.DisplayText;
+			MatchEvent.SpokenSnippet = Tok.MatchedSpokenSnippet;
+			MatchEvent.Similarity = TokenSim;
+			MatchEvent.CurrentSpellPower = FMath::Clamp(CurrentSpellPower, Config.MinSpellPower, Config.MaxSpellPower);
+			MatchEvent.AccuracyRatio = GetAccuracyRatio();
+			MatchEvent.TotalFailures = 0;
+			OutEvents.Add(MoveTemp(MatchEvent));
+		}
+	}
+
+	CommittedTargetIdx = Tokens.Num();
+	FinalizeResolution(false, OutEvents);
+	return true;
 }
 
 void FChantFuzzyTracker::ApplyMatchedPowerBonus(const FVoiceChantToken& Token, float Similarity)

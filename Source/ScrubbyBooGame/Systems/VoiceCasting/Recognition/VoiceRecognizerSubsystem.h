@@ -20,6 +20,7 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnVoiceVADStateChanged, EVoiceVADSt
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnVoiceInputDeviceChanged, int32, DeviceIndex, const FString&, DeviceName);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnVoiceStreamerSafeModeChanged, bool, bEnabled);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnVoicePreferredLanguageChanged, FName, NewLanguageCode);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnVoiceCastInputModeChanged, EVoiceCastInputMode, NewInputMode);
 
 /**
  * Persistent GameInstance-scoped speech recognition service owning microphone capture,
@@ -70,6 +71,10 @@ public:
 	UPROPERTY(BlueprintAssignable, Category = "ScrubbyBoo|VoiceCasting")
 	FOnVoicePreferredLanguageChanged OnPreferredLanguageChanged;
 
+	/** Fires on the Game Thread whenever the player's persisted skill cast input mode changes (Voice, NoMicHold, NoMicTyped). */
+	UPROPERTY(BlueprintAssignable, Category = "ScrubbyBoo|VoiceCasting")
+	FOnVoiceCastInputModeChanged OnPreferredCastInputModeChanged;
+
 	/** Initializes or reloads the local Whisper backend asynchronously (e.g. "small-q5_1" or full path). */
 	UFUNCTION(BlueprintCallable, Category = "ScrubbyBoo|VoiceCasting")
 	void InitializeBackend(const FString& ModelFileNameOrPath = TEXT("ggml-small-q5_1.bin"));
@@ -97,6 +102,10 @@ public:
 	/** Returns the active or overridden Whisper model filename (e.g. "ggml-base-q5_1.bin"). */
 	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|VoiceCasting")
 	FString GetSelectedVoiceModel() const;
+
+	/** Returns the saved manual model override filename (empty when Auto/PerformanceTier decides). */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|VoiceCasting")
+	FString GetSelectedVoiceModelOverride() const { return SavedSelectedModelOverride; }
 
 	/** Enables or disables Vulkan GPU acceleration override, persists to INI, and reloads backend (falls back to CPU if unsupported). */
 	UFUNCTION(BlueprintCallable, Category = "ScrubbyBoo|VoiceCasting")
@@ -168,6 +177,10 @@ public:
 	/** Shows or hides the real-time on-screen VoiceCasting debug overlay. */
 	UFUNCTION(BlueprintCallable, Category = "ScrubbyBoo|VoiceCasting")
 	void SetDebugOverlayEnabled(bool bEnabled);
+
+	/** Enables or disables lightweight mic level metering on the warm capture stream (for Settings UI mic test bar). */
+	UFUNCTION(BlueprintCallable, Category = "ScrubbyBoo|VoiceCasting")
+	void SetMicTestMeteringEnabled(bool bEnabled);
 
 	/** Returns true if the subsystem is actively capturing microphone audio. */
 	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|VoiceCasting")
@@ -261,6 +274,14 @@ public:
 	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|VoiceCasting")
 	FString GetPreferredLanguageLabel() const;
 
+	/** Sets the player's persisted skill cast input mode (Voice, NoMicHold, NoMicTyped) and saves to GameUserSettings.ini. */
+	UFUNCTION(BlueprintCallable, Category = "ScrubbyBoo|VoiceCasting")
+	void SetPreferredCastInputMode(EVoiceCastInputMode NewMode);
+
+	/** Returns the player's persisted skill cast input mode (Voice, NoMicHold, or NoMicTyped). */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|VoiceCasting")
+	EVoiceCastInputMode GetPreferredCastInputMode() const { return PreferredCastInputMode; }
+
 private:
 	void HandleBackendTranscript(const FVoiceTranscriptPacket& Packet);
 	void HandleBackendStatus(EVoiceBackendState NewState, const FString& StatusMessage);
@@ -295,6 +316,8 @@ private:
 	void LoadSavedEquippedSpells();
 	void LoadSavedPreferredLanguage();
 	void SavePreferredLanguage();
+	void LoadSavedCastInputMode();
+	void SaveCastInputMode();
 
 	TUniquePtr<IVoiceRecognizerBackend> LocalBackend;
 	FVoiceAudioCapture AudioCapture;
@@ -309,6 +332,7 @@ private:
 	bool bIsListening = false;
 	bool bPendingReleaseTailFlush = false;
 	bool bDebugOverlayEnabled = false;
+	bool bMicTestMeteringEnabled = false;
 	bool bCaptureOnlyWhenViewportFocused = true;
 	bool bStreamerSafeSubtitles = false;
 
@@ -322,6 +346,7 @@ private:
 	TArray<FName> SavedEquippedSpellIds;
 	int32 SavedActiveSpellSlotIndex = 0;
 	FName PreferredLanguageCode = FName(TEXT("en"));
+	EVoiceCastInputMode PreferredCastInputMode = EVoiceCastInputMode::Voice;
 	int32 NextSessionId = 1;
 	int32 NextSequenceNumber = 1;
 	float InferenceStepAccumulator = 0.0f;
@@ -329,6 +354,7 @@ private:
 	float ReleaseTailRemainingSeconds = 0.0f;
 	static constexpr float PushToChantReleaseTailSeconds = 0.20f;
 	bool bDispatchedAnySinceSpeechOnset = false;
+	bool bDispatchedHangoverPartial = false;
 
 	EVoiceVADState LastBroadcastVADState = EVoiceVADState::Silence;
 	FVoiceTranscriptPacket LastTranscript;

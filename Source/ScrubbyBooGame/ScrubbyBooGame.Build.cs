@@ -21,14 +21,17 @@ public class ScrubbyBooGame : ModuleRules
 			"GameplayStateTreeModule",
 			"UMG",
 			"Slate",
+			"SlateCore",
 			"NetCore",
 			"OnlineSubsystem",
-			"OnlineSubsystemUtils"
+			"OnlineSubsystemUtils",
+			"DeveloperSettings"
 		});
 
 		PrivateDependencyModuleNames.AddRange(new string[] {
 			"AudioCaptureCore",
-			"SignalProcessing"
+			"SignalProcessing",
+			"GameplayTags"
 		});
 
 		if (Target.Platform == UnrealTargetPlatform.Win64)
