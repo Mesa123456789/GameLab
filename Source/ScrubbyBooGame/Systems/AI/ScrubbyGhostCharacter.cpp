@@ -2,6 +2,7 @@
 
 #include "Systems/AI/ScrubbyGhostCharacter.h"
 
+#include "AIController.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/Engine.h"
@@ -32,11 +33,15 @@ AScrubbyGhostCharacter::AScrubbyGhostCharacter()
 		MoveComp->RotationRate = FRotator(0.0, 420.0, 0.0);
 		MoveComp->MaxWalkSpeed = 220.0f;
 	}
+
+	ApplyGhostPhysicsPropCollisionRules();
 }
 
 void AScrubbyGhostCharacter::BeginPlay()
 {
 	Super::BeginPlay();
+
+	ApplyGhostPhysicsPropCollisionRules();
 
 	if (HasAuthority())
 	{
@@ -140,6 +145,9 @@ void AScrubbyGhostCharacter::AppearGhost()
 
 	if (CurrentGhostState == EScrubbyGhostState::Disabled)
 	{
+		LastBonkStunTime = -1000.0;
+		LastBonkKnockbackTime = -1000.0;
+		KnockbackStaggerEndTime = 0.0;
 		SetAttackPhase(EScrubbyGhostAttackPhase::None);
 		SetGhostState(EScrubbyGhostState::Appear);
 	}
@@ -176,6 +184,9 @@ void AScrubbyGhostCharacter::DisableGhost(float OverrideDuration)
 		JumpScaredTargets.Empty();
 	}
 
+	LastBonkStunTime = -1000.0;
+	LastBonkKnockbackTime = -1000.0;
+	KnockbackStaggerEndTime = 0.0;
 	SetCurrentTarget(nullptr);
 	SetAttackPhase(EScrubbyGhostAttackPhase::None);
 	SetGhostState(EScrubbyGhostState::Disabled);
@@ -225,6 +236,11 @@ bool AScrubbyGhostCharacter::StunGhost(float OverrideDuration)
 	SetAttackPhase(EScrubbyGhostAttackPhase::None);
 	SetGhostState(EScrubbyGhostState::Stunned);
 	Multicast_OnGhostStunned(EffectiveDuration);
+
+	if (UScrubbyGhostBehaviorBase* BehaviorComp = FindComponentByClass<UScrubbyGhostBehaviorBase>())
+	{
+		BehaviorComp->OnGhostStunned(EffectiveDuration);
+	}
 	return true;
 }
 
@@ -315,7 +331,15 @@ void AScrubbyGhostCharacter::HandleStunDurationFinished()
 		return;
 	}
 
-	SetGhostState(IsValid(CurrentTarget) ? EScrubbyGhostState::Chasing : EScrubbyGhostState::Roaming);
+	if (UScrubbyGhostBehaviorBase* BehaviorComp = FindComponentByClass<UScrubbyGhostBehaviorBase>())
+	{
+		BehaviorComp->OnGhostStunEnded();
+	}
+
+	if (CurrentGhostState == EScrubbyGhostState::Stunned)
+	{
+		SetGhostState(IsValid(CurrentTarget) ? EScrubbyGhostState::Chasing : EScrubbyGhostState::Roaming);
+	}
 }
 
 bool AScrubbyGhostCharacter::CanJumpScareTarget(AActor* TargetPlayer) const
@@ -385,6 +409,11 @@ float AScrubbyGhostCharacter::ApplyAttackHitToTarget(AActor* TargetPlayer)
 		return 0.0f;
 	}
 
+	if (!HasMeleeLineOfSightTo(TargetPlayer))
+	{
+		return 0.0f;
+	}
+
 	const float Damage = GhostConfig ? GhostConfig->AttackDamage : 35.0f;
 	float AppliedDamage = 0.0f;
 	if (Damage > 0.0f)
@@ -418,6 +447,31 @@ bool AScrubbyGhostCharacter::IsAttackCooldownReady() const
 {
 	const double CurrentTime = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
 	return CurrentTime >= AttackCooldownEndTime;
+}
+
+bool AScrubbyGhostCharacter::IsInKnockbackStagger() const
+{
+	const UWorld* World = GetWorld();
+	return World && (World->GetTimeSeconds() < KnockbackStaggerEndTime);
+}
+
+bool AScrubbyGhostCharacter::HasMeleeLineOfSightTo(const AActor* TargetActor) const
+{
+	const UWorld* World = GetWorld();
+	if (!World || !IsValid(TargetActor))
+	{
+		return false;
+	}
+
+	const FVector TraceStart = GetPawnViewLocation();
+	const FVector TraceEnd = TargetActor->GetActorLocation() + FVector(0.0f, 0.0f, 35.0f);
+
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(GhostMeleeLOS), false);
+	Params.AddIgnoredActor(this);
+	Params.AddIgnoredActor(TargetActor);
+
+	FHitResult Hit;
+	return !World->LineTraceSingleByChannel(Hit, TraceStart, TraceEnd, ECC_Visibility, Params);
 }
 
 bool AScrubbyGhostCharacter::ShouldFreezeCurrentState() const
@@ -489,31 +543,21 @@ void AScrubbyGhostCharacter::Multicast_OnHitByTool_Implementation(FVector_NetQua
 	BP_OnHitByTool(FVector(ImpactLocation), SwingSpeed, bWasStunned);
 }
 
+void AScrubbyGhostCharacter::Multicast_OnBonkImpact_Implementation(FVector_NetQuantize10 ImpactLocation, float SwingSpeed, EScrubbyGhostBonkResult BonkResult)
+{
+	const FVector Loc(ImpactLocation);
+	OnGhostBonkImpact.Broadcast(Loc, SwingSpeed, BonkResult);
+	BP_OnBonkImpact(Loc, SwingSpeed, BonkResult);
+}
+
 bool AScrubbyGhostCharacter::OnServerToolSwingImpact_Implementation(const FScrubbySwingImpactInfo& ImpactInfo)
 {
-	if (!HasAuthority())
+	if (!HasAuthority() || CurrentGhostState == EScrubbyGhostState::Disabled)
 	{
 		return false;
 	}
 
-	FVector KnockbackDir = ImpactInfo.SwingVelocity;
-	KnockbackDir.Z = 0.0f;
-	if (KnockbackDir.IsNearlyZero() && IsValid(ImpactInfo.InstigatorPawn))
-	{
-		KnockbackDir = GetActorLocation() - ImpactInfo.InstigatorPawn->GetActorLocation();
-		KnockbackDir.Z = 0.0f;
-	}
-
-	if (KnockbackDir.IsNearlyZero())
-	{
-		KnockbackDir = -GetActorForwardVector();
-		KnockbackDir.Z = 0.0f;
-	}
-	KnockbackDir.Normalize();
-
-	const float SpeedAlpha = FMath::Clamp(ImpactInfo.SwingSpeed / 950.0f, 0.35f, 1.0f);
-	const FVector KnockbackVel = (KnockbackDir * (GhostBonkMaxKnockbackSpeed * SpeedAlpha)) + FVector(0.0f, 0.0f, GhostBonkUpwardHopSpeed);
-	LaunchCharacter(KnockbackVel, false, false);
+	const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
 
 	bool bIsMopLv3 = false;
 	if (IsValid(ImpactInfo.SwungActor))
@@ -524,30 +568,118 @@ bool AScrubbyGhostCharacter::OnServerToolSwingImpact_Implementation(const FScrub
 		}
 	}
 
-	bool bWasStunned = false;
 	const bool bToolQualified = bAllowAnyToolStunForTesting || !bRequireMopLv3ForCounterStun || bIsMopLv3;
-	if (bToolQualified && ImpactInfo.SwingSpeed >= GhostBonkMinStunSwingSpeed && IsInCounterWindow())
+	const bool bHasStunSpeed = ImpactInfo.SwingSpeed >= GhostBonkMinStunSwingSpeed;
+	const bool bInCounterWindow = IsInCounterWindow();
+	const bool bIsCounterParry = bToolQualified && bHasStunSpeed && bInCounterWindow;
+
+	const bool bInAttackHitPoise = bIgnoreKnockbackDuringAttackHit
+		&& (CurrentGhostState == EScrubbyGhostState::Attack)
+		&& (CurrentAttackPhase == EScrubbyGhostAttackPhase::Hit);
+	const bool bKnockbackReady = (Now - LastBonkKnockbackTime) >= static_cast<double>(BonkKnockbackCooldownDuration);
+	const bool bShouldApplyKnockback = bIsCounterParry || (!bInAttackHitPoise && bKnockbackReady);
+
+	if (bShouldApplyKnockback)
 	{
-		if (UScrubbyGhostBehaviorBase* BehaviorComp = FindComponentByClass<UScrubbyGhostBehaviorBase>())
+		FVector KnockbackDir = ImpactInfo.SwingVelocity;
+		KnockbackDir.Z = 0.0f;
+		if (KnockbackDir.IsNearlyZero() && IsValid(ImpactInfo.InstigatorPawn))
 		{
-			if (BehaviorComp->HandlesCustomAI())
+			KnockbackDir = GetActorLocation() - ImpactInfo.InstigatorPawn->GetActorLocation();
+			KnockbackDir.Z = 0.0f;
+		}
+
+		if (KnockbackDir.IsNearlyZero())
+		{
+			KnockbackDir = -GetActorForwardVector();
+			KnockbackDir.Z = 0.0f;
+		}
+		KnockbackDir.Normalize();
+
+		// Interrupt active AI path-following velocity briefly so knockback launches cleanly.
+		if (AAIController* AICon = Cast<AAIController>(GetController()))
+		{
+			AICon->StopMovement();
+		}
+
+		const float SpeedAlpha = FMath::Clamp(ImpactInfo.SwingSpeed / 850.0f, 0.45f, 1.0f);
+		const FVector KnockbackVel = (KnockbackDir * (GhostBonkMaxKnockbackSpeed * SpeedAlpha)) + FVector(0.0f, 0.0f, GhostBonkUpwardHopSpeed);
+		LaunchCharacter(KnockbackVel, true, true);
+		LastBonkKnockbackTime = Now;
+		KnockbackStaggerEndTime = Now + static_cast<double>(BonkKnockbackStaggerDuration);
+	}
+
+	bool bWasStunned = false;
+	if (bToolQualified && bHasStunSpeed)
+	{
+		if (bInCounterWindow)
+		{
+			if (UScrubbyGhostBehaviorBase* BehaviorComp = FindComponentByClass<UScrubbyGhostBehaviorBase>())
 			{
-				BehaviorComp->OnGhostCountered();
-				bWasStunned = true;
+				if (BehaviorComp->HandlesCustomAI())
+				{
+					BehaviorComp->OnGhostCountered();
+					bWasStunned = true;
+				}
+				else
+				{
+					const float BaseStun = GhostConfig ? GhostConfig->StunDuration : 0.8f;
+					bWasStunned = StunGhost(BaseStun * FMath::Max(1.0f, CounterWindowStunDurationMultiplier));
+				}
 			}
 			else
 			{
-				bWasStunned = StunGhost();
+				const float BaseStun = GhostConfig ? GhostConfig->StunDuration : 0.8f;
+				bWasStunned = StunGhost(BaseStun * FMath::Max(1.0f, CounterWindowStunDurationMultiplier));
+			}
+
+			if (bWasStunned)
+			{
+				LastBonkStunTime = Now;
 			}
 		}
-		else
+		else if (bAllowNonCounterMopLv3Stun
+			&& CurrentGhostState != EScrubbyGhostState::Stunned
+			&& (Now - LastBonkStunTime) >= static_cast<double>(BonkStunCooldownDuration))
 		{
 			bWasStunned = StunGhost();
+			if (bWasStunned)
+			{
+				LastBonkStunTime = Now;
+			}
 		}
 	}
 
+	const EScrubbyGhostBonkResult BonkResult = bWasStunned
+		? EScrubbyGhostBonkResult::Stunned
+		: (bShouldApplyKnockback ? EScrubbyGhostBonkResult::KnockedBack : EScrubbyGhostBonkResult::PoiseBlocked);
+
 	Multicast_OnHitByTool(ImpactInfo.ImpactLocation, ImpactInfo.SwingSpeed, bWasStunned);
+	Multicast_OnBonkImpact(ImpactInfo.ImpactLocation, ImpactInfo.SwingSpeed, BonkResult);
 	return true;
+}
+
+void AScrubbyGhostCharacter::ApplyGhostPhysicsPropCollisionRules()
+{
+	if (!bIgnorePhysicsBodyProps)
+	{
+		return;
+	}
+
+	if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
+	{
+		MoveComp->bEnablePhysicsInteraction = false;
+	}
+
+	if (UCapsuleComponent* CapsuleComp = GetCapsuleComponent())
+	{
+		CapsuleComp->SetCollisionResponseToChannel(ECC_PhysicsBody, ECR_Ignore);
+	}
+
+	if (USkeletalMeshComponent* MeshComp = GetMesh())
+	{
+		MeshComp->SetCollisionResponseToChannel(ECC_PhysicsBody, ECR_Ignore);
+	}
 }
 
 void AScrubbyGhostCharacter::ApplyDisabledStateVisuals(bool bDisabled)

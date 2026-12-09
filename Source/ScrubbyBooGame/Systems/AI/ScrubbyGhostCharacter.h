@@ -17,6 +17,7 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnScrubbyGhostAttackPhaseChanged, E
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnScrubbyGhostJumpScare, AActor*, TargetPlayer);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnScrubbyGhostAttackHit, AActor*, TargetPlayer, float, DamageApplied);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnScrubbyGhostFreezeChanged, bool, bIsFrozen);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FOnScrubbyGhostBonkImpact, FVector, ImpactLocation, float, SwingSpeed, EScrubbyGhostBonkResult, BonkResult);
 
 /**
  * Server-authoritative base ghost character for ScrubbyBoo co-op horror.
@@ -51,6 +52,10 @@ public:
 	/** Fires on both server and clients when gaze-freeze pause state toggles. */
 	UPROPERTY(BlueprintAssignable, Category = "ScrubbyBoo|AI")
 	FOnScrubbyGhostFreezeChanged OnGhostFreezeChanged;
+
+	/** Fires on both server and clients when struck by a swung tool, including distinct Stunned / KnockedBack / PoiseBlocked outcome. */
+	UPROPERTY(BlueprintAssignable, Category = "ScrubbyBoo|AI")
+	FOnScrubbyGhostBonkImpact OnGhostBonkImpact;
 
 	// --- Server State & Combat API ---
 
@@ -143,6 +148,14 @@ public:
 	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|AI")
 	bool ShouldFreezeCurrentState() const;
 
+	/** Returns true while the ghost is briefly staggered by a bonk knockback launch (prevents MoveTo* from cancelling knockback). */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|AI")
+	bool IsInKnockbackStagger() const;
+
+	/** Server-friendly visibility trace from the ghost's eye location to TargetActor so melee hits cannot pass through solid walls. */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|AI")
+	bool HasMeleeLineOfSightTo(const AActor* TargetActor) const;
+
 	/** Called by UGazeDetectionComponent on server and clients when watched state changes. */
 	void HandleGazeFreezeChanged(bool bNowWatched);
 
@@ -223,19 +236,47 @@ protected:
 
 	/** Minimum tool swing speed (cm/s) required to attempt StunGhost() on impact. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|AI", meta = (ClampMin = "50.0", ClampMax = "2000.0"))
-	float GhostBonkMinStunSwingSpeed = 380.0f;
+	float GhostBonkMinStunSwingSpeed = 300.0f;
 
 	/** Maximum horizontal knockback speed (cm/s) applied to the ghost when struck by a hard tool swing. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|AI", meta = (ClampMin = "0.0", ClampMax = "1000.0"))
-	float GhostBonkMaxKnockbackSpeed = 360.0f;
+	float GhostBonkMaxKnockbackSpeed = 480.0f;
 
 	/** Gentle upward hop speed (cm/s) applied to the ghost on a tool swing impact. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|AI", meta = (ClampMin = "0.0", ClampMax = "400.0"))
-	float GhostBonkUpwardHopSpeed = 60.0f;
+	float GhostBonkUpwardHopSpeed = 110.0f;
+
+	/** Disables CharacterMovement physics interaction and ignores ECC_PhysicsBody on Ghost Capsule/Mesh so dropped tools and props never slingshot. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|AI|Collision")
+	bool bIgnorePhysicsBodyProps = true;
 
 	/** When true, only Mop Lv.3 (CanMopCounterSwing) can stun this ghost during its Counter Window. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|AI|Stun")
 	bool bRequireMopLv3ForCounterStun = true;
+
+	/** When true, Mop Lv.3 (or testing override) can stun this ghost in any active state, subject to BonkStunCooldownDuration (Counter Window bypasses cooldown). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|AI|Stun")
+	bool bAllowNonCounterMopLv3Stun = true;
+
+	/** Minimum seconds between knockback launches across all players (prevents juggling/corner bullying). Counter Window parries bypass this cooldown. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|AI|Stun", meta = (ClampMin = "0.0", ClampMax = "30.0"))
+	float BonkKnockbackCooldownDuration = 1.5f;
+
+	/** Seconds after a bonk knockback launch during which AI MoveTo requests pause so the knockback arc plays cleanly. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|AI|Stun", meta = (ClampMin = "0.0", ClampMax = "2.0"))
+	float BonkKnockbackStaggerDuration = 0.30f;
+
+	/** When true, the ghost has poise during Attack::Hit frames and ignores non-parry knockback (hit feedback still plays). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|AI|Stun")
+	bool bIgnoreKnockbackDuringAttackHit = true;
+
+	/** Minimum seconds between non-counter bonk stuns to prevent infinite stunlock. Counter Window bonks bypass this cooldown. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|AI|Stun", meta = (ClampMin = "0.0", ClampMax = "30.0"))
+	float BonkStunCooldownDuration = 2.5f;
+
+	/** Stun duration multiplier applied when a base ghost is bonked inside its Counter Window. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|AI|Stun", meta = (ClampMin = "1.0", ClampMax = "5.0"))
+	float CounterWindowStunDurationMultiplier = 1.5f;
 
 	/** Optional debug/testing override allowing any swung tool to trigger Counter-Stun regardless of Mop Lv.3. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|AI|Stun")
@@ -287,6 +328,10 @@ protected:
 	UFUNCTION(BlueprintImplementableEvent, Category = "ScrubbyBoo|AI")
 	void BP_OnHitByTool(FVector ImpactLocation, float SwingSpeed, bool bWasStunned);
 
+	/** Cosmetic Blueprint hook fired on all machines with distinct Stunned / KnockedBack / PoiseBlocked outcome. */
+	UFUNCTION(BlueprintImplementableEvent, Category = "ScrubbyBoo|AI")
+	void BP_OnBonkImpact(FVector ImpactLocation, float SwingSpeed, EScrubbyGhostBonkResult BonkResult);
+
 	UFUNCTION()
 	void OnRep_GhostState();
 
@@ -305,11 +350,15 @@ protected:
 	UFUNCTION(NetMulticast, Unreliable)
 	void Multicast_OnHitByTool(FVector_NetQuantize10 ImpactLocation, float SwingSpeed, bool bWasStunned);
 
+	UFUNCTION(NetMulticast, Unreliable)
+	void Multicast_OnBonkImpact(FVector_NetQuantize10 ImpactLocation, float SwingSpeed, EScrubbyGhostBonkResult BonkResult);
+
 	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 
 private:
+	void ApplyGhostPhysicsPropCollisionRules();
 	void ApplyDisabledStateVisuals(bool bDisabled);
 	void ApplyMovementSpeedForState(EScrubbyGhostState InState);
 	void RefreshGazeFreezeVisuals();
@@ -321,6 +370,9 @@ private:
 
 	double AttackCooldownEndTime = 0.0;
 	double StunEndTime = 0.0;
+	double LastBonkStunTime = -1000.0;
+	double LastBonkKnockbackTime = -1000.0;
+	double KnockbackStaggerEndTime = 0.0;
 	TMap<TWeakObjectPtr<AActor>, double> JumpScaredTargets;
 	FTimerHandle DisableAutoAppearTimerHandle;
 	FTimerHandle StunRecoveryTimerHandle;

@@ -35,6 +35,12 @@ public:
 	/** Server-side notification when a player lands a valid Mop Lv.3 Counter-Swing during the Counter Window. */
 	virtual void OnGhostCountered() {}
 
+	/** Server-side notification when the owning ghost enters Stunned state. */
+	virtual void OnGhostStunned(float Duration) {}
+
+	/** Server-side notification when the owning ghost finishes Stunned state. */
+	virtual void OnGhostStunEnded() {}
+
 	/** Server-side notification when a player's Voice Push Spell hits this ghost. Returns true if a telegraph was interrupted. */
 	virtual bool OnGhostPushedByChant(FVector PushDirection, float PushDistanceCm, bool bInterruptTelegraph) { return false; }
 
@@ -46,4 +52,23 @@ protected:
 	AAIController* GetOwningAIController() const;
 	bool HasOwnerAuthority() const;
 	bool IsValidAliveTarget(const AActor* Candidate) const;
+
+	/** Issues MoveToActor only when not currently moving or the target changed / drifted past RetargetDistanceCm. */
+	bool RequestMoveToActorIfNeeded(
+		AAIController* AI,
+		AActor* TargetActor,
+		float AcceptanceRadius,
+		TWeakObjectPtr<AActor>& InOutLastTarget,
+		FVector& InOutLastTargetLocation,
+		float RetargetDistanceCm = 120.0f) const;
+
+	/** Issues MoveToLocation only when not currently moving or destination changed past DestinationToleranceCm. */
+	bool RequestMoveToLocationIfNeeded(
+		AAIController* AI,
+		const FVector& Destination,
+		float AcceptanceRadius,
+		bool& bInOutMoveActive,
+		FVector& InOutLastDestination,
+		bool& bOutAlreadyAtGoal,
+		float DestinationToleranceCm = 30.0f) const;
 };

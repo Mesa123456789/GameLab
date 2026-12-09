@@ -65,6 +65,8 @@ public:
 	virtual bool IsInCustomCounterWindow() const override { return KumanForm == EScrubbyKumanForm::GrownRecovery; }
 	virtual bool CanInterruptRevivalRitual() const override;
 	virtual void OnGhostCountered() override;
+	virtual void OnGhostStunned(float Duration) override;
+	virtual void OnGhostStunEnded() override;
 	virtual bool OnGhostPushedByChant(FVector PushDirection, float PushDistanceCm, bool bInterruptTelegraph) override;
 	virtual void OnChaosDirectorStimulus(FVector TargetLocation, AActor* TargetActor, bool bUrgent) override;
 
@@ -133,12 +135,18 @@ protected:
 
 private:
 	void TickKumanServer();
-	void SetKumanFormOnServer(EScrubbyKumanForm NewForm);
+	void SetKumanFormOnServer(EScrubbyKumanForm NewForm, bool bSyncGhostState = true);
+	void SyncGhostStateToKumanForm(AScrubbyGhostCharacter* Ghost, EScrubbyKumanForm Form) const;
 	void TryChildKickNearbyWork();
 	APawn* DetectPlayerBump() const;
 
 	FTimerHandle LogicTimerHandle;
 	double FormStartTime = 0.0;
 	double NextChildActionTime = 0.0;
+	double StunPauseStartTime = -1.0;
 	TWeakObjectPtr<APawn> BumpTargetPawn;
+	TWeakObjectPtr<AActor> LastMoveTarget;
+	FVector LastMoveTargetLocation = FVector::ZeroVector;
+	bool bLocationMoveActive = false;
+	FVector LastMoveDestination = FVector::ZeroVector;
 };

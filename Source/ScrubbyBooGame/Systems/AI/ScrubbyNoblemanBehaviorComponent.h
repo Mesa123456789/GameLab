@@ -59,6 +59,8 @@ public:
 
 	virtual bool IsInCustomCounterWindow() const override { return NoblemanPhase == EScrubbyNoblemanPhase::EnragedRecovery; }
 	virtual void OnGhostCountered() override;
+	virtual void OnGhostStunned(float Duration) override;
+	virtual void OnGhostStunEnded() override;
 	virtual bool OnGhostPushedByChant(FVector PushDirection, float PushDistanceCm, bool bInterruptTelegraph) override;
 	virtual void OnChaosDirectorStimulus(FVector TargetLocation, AActor* TargetActor, bool bUrgent) override;
 
@@ -139,7 +141,8 @@ protected:
 
 private:
 	void TickNoblemanServer();
-	void SetNoblemanPhaseOnServer(EScrubbyNoblemanPhase NewPhase);
+	void SetNoblemanPhaseOnServer(EScrubbyNoblemanPhase NewPhase, bool bSyncGhostState = true);
+	void SyncGhostStateToNoblemanPhase(AScrubbyGhostCharacter* Ghost, EScrubbyNoblemanPhase Phase) const;
 	void SetAngerOnServer(int32 NewAnger);
 	APawn* FindClosestAlivePlayer(float MaxDistance) const;
 
@@ -148,7 +151,15 @@ private:
 	double LastNoiseAngerTime = -100.0;
 	double LastStimulusTime = 0.0;
 	double LastSawTargetTime = 0.0;
+	double StunPauseStartTime = -1.0;
 	FVector PendingInvestigateLoc = FVector::ZeroVector;
 	bool bHasInvestigateGoal = false;
 	TWeakObjectPtr<APawn> ChaseTarget;
+	TWeakObjectPtr<AActor> LastMoveTarget;
+	FVector LastMoveTargetLocation = FVector::ZeroVector;
+	bool bLocationMoveActive = false;
+	FVector LastMoveDestination = FVector::ZeroVector;
+	double LastLogicTickTime = 0.0;
+	float StuckElapsedSeconds = 0.0f;
+	FVector LastStuckCheckLocation = FVector::ZeroVector;
 };

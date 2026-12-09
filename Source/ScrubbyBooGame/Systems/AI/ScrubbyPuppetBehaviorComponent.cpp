@@ -73,7 +73,51 @@ void UScrubbyPuppetBehaviorComponent::OnGhostCountered()
 	{
 		Ghost->StunGhost();
 	}
-	SetPuppetPhaseOnServer(EScrubbyPuppetPhase::RetreatCooldown);
+	SetPuppetPhaseOnServer(EScrubbyPuppetPhase::RetreatCooldown, false);
+}
+
+void UScrubbyPuppetBehaviorComponent::OnGhostStunned(float /*Duration*/)
+{
+	if (!HasOwnerAuthority())
+	{
+		return;
+	}
+
+	const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+	StunPauseStartTime = Now;
+	LastMoveTarget.Reset();
+
+	if (SkillCheckState.bActive)
+	{
+		ServerCancelTugOfWar();
+	}
+
+	if (PuppetPhase == EScrubbyPuppetPhase::Reaching)
+	{
+		UnwatchedStartTime = -1.0;
+		SetPuppetPhaseOnServer(EScrubbyPuppetPhase::IdleFrozen, false);
+	}
+}
+
+void UScrubbyPuppetBehaviorComponent::OnGhostStunEnded()
+{
+	if (!HasOwnerAuthority())
+	{
+		return;
+	}
+
+	if (StunPauseStartTime >= 0.0)
+	{
+		const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : StunPauseStartTime;
+		const double StunPausedDuration = FMath::Max(0.0, Now - StunPauseStartTime);
+		PhaseStartTime += StunPausedDuration;
+		StunPauseStartTime = -1.0;
+	}
+
+	if (AScrubbyGhostCharacter* Ghost = GetOwningGhost())
+	{
+		SyncGhostStateToPuppetPhase(Ghost, PuppetPhase);
+	}
 }
 
 bool UScrubbyPuppetBehaviorComponent::OnGhostPushedByChant(FVector /*PushDirection*/, float /*PushDistanceCm*/, bool bInterruptTelegraph)
@@ -158,6 +202,12 @@ void UScrubbyPuppetBehaviorComponent::TickPuppetServer()
 		return;
 	}
 
+	if (Ghost->IsInKnockbackStagger())
+	{
+		LastMoveTarget.Reset();
+		return;
+	}
+
 	const double Now = World->GetTimeSeconds();
 	const UGazeDetectionComponent* GazeComp = Ghost->FindComponentByClass<UGazeDetectionComponent>();
 	const bool bWatched = GazeComp ? GazeComp->IsBeingWatched() : false;
@@ -218,7 +268,13 @@ void UScrubbyPuppetBehaviorComponent::TickPuppetServer()
 
 		if (AI)
 		{
-			AI->MoveToActor(TargetPawn, FMath::Max(45.0f, ReachTriggerDistance * 0.65f));
+			AI->SetFocus(TargetPawn);
+			RequestMoveToActorIfNeeded(
+				AI,
+				TargetPawn,
+				FMath::Max(45.0f, ReachTriggerDistance * 0.65f),
+				LastMoveTarget,
+				LastMoveTargetLocation);
 		}
 
 		if (FVector::DistSquared(Ghost->GetActorLocation(), TargetPawn->GetActorLocation()) <= FMath::Square(ReachTriggerDistance))
@@ -227,6 +283,7 @@ void UScrubbyPuppetBehaviorComponent::TickPuppetServer()
 			{
 				AI->StopMovement();
 			}
+			LastMoveTarget.Reset();
 			SetPuppetPhaseOnServer(EScrubbyPuppetPhase::Reaching);
 		}
 		return;
@@ -237,6 +294,10 @@ void UScrubbyPuppetBehaviorComponent::TickPuppetServer()
 		if (AI)
 		{
 			AI->StopMovement();
+			if (IsValidAliveTarget(Cast<APawn>(Ghost->GetCurrentTarget())))
+			{
+				AI->SetFocus(Ghost->GetCurrentTarget());
+			}
 		}
 
 		// Teammate gaze freezes reaching only before TugOfWar starts.
@@ -311,7 +372,7 @@ void UScrubbyPuppetBehaviorComponent::TickPuppetServer()
 	}
 }
 
-void UScrubbyPuppetBehaviorComponent::SetPuppetPhaseOnServer(EScrubbyPuppetPhase NewPhase)
+void UScrubbyPuppetBehaviorComponent::SetPuppetPhaseOnServer(EScrubbyPuppetPhase NewPhase, bool bSyncGhostState)
 {
 	if (!HasOwnerAuthority() || PuppetPhase == NewPhase)
 	{
@@ -321,35 +382,49 @@ void UScrubbyPuppetBehaviorComponent::SetPuppetPhaseOnServer(EScrubbyPuppetPhase
 	const EScrubbyPuppetPhase OldPhase = PuppetPhase;
 	PuppetPhase = NewPhase;
 	PhaseStartTime = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+	LastMoveTarget.Reset();
 
-	if (AScrubbyGhostCharacter* Ghost = GetOwningGhost())
+	if (bSyncGhostState)
 	{
-		switch (NewPhase)
+		if (AScrubbyGhostCharacter* Ghost = GetOwningGhost())
 		{
-		case EScrubbyPuppetPhase::IdleFrozen:
-			Ghost->SetAttackPhase(EScrubbyGhostAttackPhase::None);
-			Ghost->SetGhostState(EScrubbyGhostState::Idle);
-			break;
-		case EScrubbyPuppetPhase::Stalking:
-			Ghost->SetAttackPhase(EScrubbyGhostAttackPhase::None);
-			Ghost->SetGhostState(EScrubbyGhostState::Chasing);
-			break;
-		case EScrubbyPuppetPhase::Reaching:
-			Ghost->SetGhostState(EScrubbyGhostState::Attack);
-			Ghost->SetAttackPhase(EScrubbyGhostAttackPhase::Warning);
-			break;
-		case EScrubbyPuppetPhase::TugOfWar:
-			Ghost->SetGhostState(EScrubbyGhostState::Attack);
-			Ghost->SetAttackPhase(EScrubbyGhostAttackPhase::Hit);
-			break;
-		case EScrubbyPuppetPhase::RetreatCooldown:
-			Ghost->SetAttackPhase(EScrubbyGhostAttackPhase::Recovery);
-			Ghost->SetGhostState(EScrubbyGhostState::Roaming);
-			break;
+			SyncGhostStateToPuppetPhase(Ghost, NewPhase);
 		}
 	}
 
 	OnRep_PuppetPhase(OldPhase);
+}
+
+void UScrubbyPuppetBehaviorComponent::SyncGhostStateToPuppetPhase(AScrubbyGhostCharacter* Ghost, EScrubbyPuppetPhase Phase) const
+{
+	if (!Ghost)
+	{
+		return;
+	}
+
+	switch (Phase)
+	{
+	case EScrubbyPuppetPhase::IdleFrozen:
+		Ghost->SetAttackPhase(EScrubbyGhostAttackPhase::None);
+		Ghost->SetGhostState(EScrubbyGhostState::Idle);
+		break;
+	case EScrubbyPuppetPhase::Stalking:
+		Ghost->SetAttackPhase(EScrubbyGhostAttackPhase::None);
+		Ghost->SetGhostState(EScrubbyGhostState::Chasing);
+		break;
+	case EScrubbyPuppetPhase::Reaching:
+		Ghost->SetGhostState(EScrubbyGhostState::Attack);
+		Ghost->SetAttackPhase(EScrubbyGhostAttackPhase::Warning);
+		break;
+	case EScrubbyPuppetPhase::TugOfWar:
+		Ghost->SetGhostState(EScrubbyGhostState::Attack);
+		Ghost->SetAttackPhase(EScrubbyGhostAttackPhase::Hit);
+		break;
+	case EScrubbyPuppetPhase::RetreatCooldown:
+		Ghost->SetAttackPhase(EScrubbyGhostAttackPhase::Recovery);
+		Ghost->SetGhostState(EScrubbyGhostState::Roaming);
+		break;
+	}
 }
 
 APawn* UScrubbyPuppetBehaviorComponent::FindBestToolHolderTarget() const

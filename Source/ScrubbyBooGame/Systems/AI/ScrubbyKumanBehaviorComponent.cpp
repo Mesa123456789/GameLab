@@ -78,7 +78,48 @@ void UScrubbyKumanBehaviorComponent::OnGhostCountered()
 		Ghost->StunGhost();
 	}
 
-	SetKumanFormOnServer(EScrubbyKumanForm::Resting);
+	SetKumanFormOnServer(EScrubbyKumanForm::Resting, false);
+}
+
+void UScrubbyKumanBehaviorComponent::OnGhostStunned(float /*Duration*/)
+{
+	if (!HasOwnerAuthority())
+	{
+		return;
+	}
+
+	const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+	StunPauseStartTime = Now;
+	LastMoveTarget.Reset();
+	bLocationMoveActive = false;
+
+	if (KumanForm == EScrubbyKumanForm::GrownTelegraph)
+	{
+		// Cancel telegraph cleanly back to chasing without overwriting Stunned state.
+		SetKumanFormOnServer(EScrubbyKumanForm::GrownChasing, false);
+	}
+}
+
+void UScrubbyKumanBehaviorComponent::OnGhostStunEnded()
+{
+	if (!HasOwnerAuthority())
+	{
+		return;
+	}
+
+	if (StunPauseStartTime >= 0.0)
+	{
+		const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : StunPauseStartTime;
+		const double StunPausedDuration = FMath::Max(0.0, Now - StunPauseStartTime);
+		FormStartTime += StunPausedDuration;
+		NextChildActionTime += StunPausedDuration;
+		StunPauseStartTime = -1.0;
+	}
+
+	if (AScrubbyGhostCharacter* Ghost = GetOwningGhost())
+	{
+		SyncGhostStateToKumanForm(Ghost, KumanForm);
+	}
 }
 
 bool UScrubbyKumanBehaviorComponent::OnGhostPushedByChant(FVector /*PushDirection*/, float /*PushDistanceCm*/, bool bInterruptTelegraph)
@@ -140,6 +181,13 @@ void UScrubbyKumanBehaviorComponent::TickKumanServer()
 		return;
 	}
 
+	if (Ghost->IsInKnockbackStagger())
+	{
+		LastMoveTarget.Reset();
+		bLocationMoveActive = false;
+		return;
+	}
+
 	const double Now = World->GetTimeSeconds();
 
 	switch (KumanForm)
@@ -169,7 +217,8 @@ void UScrubbyKumanBehaviorComponent::TickKumanServer()
 				FVector NextDest;
 				if (AI->SelectNextRoamDestination(NextDest))
 				{
-					AI->MoveToLocation(NextDest, Ghost->GetAcceptanceRadius());
+					bool bAlreadyAtGoal = false;
+					RequestMoveToLocationIfNeeded(AI, NextDest, Ghost->GetAcceptanceRadius(), bLocationMoveActive, LastMoveDestination, bAlreadyAtGoal);
 				}
 			}
 		}
@@ -214,7 +263,12 @@ void UScrubbyKumanBehaviorComponent::TickKumanServer()
 		if (AI)
 		{
 			AI->SetFocus(TargetPawn);
-			AI->MoveToActor(TargetPawn, FMath::Max(60.0f, LungeTriggerDistance * 0.6f));
+			RequestMoveToActorIfNeeded(
+				AI,
+				TargetPawn,
+				FMath::Max(60.0f, LungeTriggerDistance * 0.6f),
+				LastMoveTarget,
+				LastMoveTargetLocation);
 		}
 
 		if (FVector::DistSquared(Ghost->GetActorLocation(), TargetPawn->GetActorLocation()) <= FMath::Square(LungeTriggerDistance))
@@ -223,6 +277,7 @@ void UScrubbyKumanBehaviorComponent::TickKumanServer()
 			{
 				AI->StopMovement();
 			}
+			LastMoveTarget.Reset();
 			SetKumanFormOnServer(EScrubbyKumanForm::GrownTelegraph);
 		}
 		return;
@@ -233,6 +288,10 @@ void UScrubbyKumanBehaviorComponent::TickKumanServer()
 		if (AI)
 		{
 			AI->StopMovement();
+			if (IsValidAliveTarget(BumpTargetPawn.Get()))
+			{
+				AI->SetFocus(BumpTargetPawn.Get());
+			}
 		}
 		if ((Now - FormStartTime) >= static_cast<double>(GrownTelegraphDuration))
 		{
@@ -250,7 +309,7 @@ void UScrubbyKumanBehaviorComponent::TickKumanServer()
 			const FVector LungeDir = (TargetPawn->GetActorLocation() - Ghost->GetActorLocation()).GetSafeNormal2D();
 			Ghost->LaunchCharacter((LungeDir * 620.0f) + FVector(0.0f, 0.0f, 80.0f), true, false);
 
-			if (DistSq <= FMath::Square(LungeTriggerDistance * 1.15f))
+			if (DistSq <= FMath::Square(LungeTriggerDistance * 1.15f) && Ghost->HasMeleeLineOfSightTo(TargetPawn))
 			{
 				if (UScrubbyDurabilityComponent* DurabilityComp = TargetPawn->FindComponentByClass<UScrubbyDurabilityComponent>())
 				{
@@ -295,7 +354,7 @@ void UScrubbyKumanBehaviorComponent::TickKumanServer()
 	}
 }
 
-void UScrubbyKumanBehaviorComponent::SetKumanFormOnServer(EScrubbyKumanForm NewForm)
+void UScrubbyKumanBehaviorComponent::SetKumanFormOnServer(EScrubbyKumanForm NewForm, bool bSyncGhostState)
 {
 	if (!HasOwnerAuthority() || KumanForm == NewForm)
 	{
@@ -305,42 +364,57 @@ void UScrubbyKumanBehaviorComponent::SetKumanFormOnServer(EScrubbyKumanForm NewF
 	const EScrubbyKumanForm OldForm = KumanForm;
 	KumanForm = NewForm;
 	FormStartTime = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+	LastMoveTarget.Reset();
+	bLocationMoveActive = false;
 
-	if (AScrubbyGhostCharacter* Ghost = GetOwningGhost())
+	if (bSyncGhostState)
 	{
-		switch (NewForm)
+		if (AScrubbyGhostCharacter* Ghost = GetOwningGhost())
 		{
-		case EScrubbyKumanForm::Child:
-		case EScrubbyKumanForm::Resting:
-			Ghost->SetCurrentTarget(nullptr);
-			Ghost->SetAttackPhase(EScrubbyGhostAttackPhase::None);
-			Ghost->SetGhostState(EScrubbyGhostState::Roaming);
-			break;
-		case EScrubbyKumanForm::Staring:
-		case EScrubbyKumanForm::Transforming:
-			Ghost->SetAttackPhase(EScrubbyGhostAttackPhase::None);
-			Ghost->SetGhostState(EScrubbyGhostState::Idle);
-			break;
-		case EScrubbyKumanForm::GrownChasing:
-			Ghost->SetAttackPhase(EScrubbyGhostAttackPhase::None);
-			Ghost->SetGhostState(EScrubbyGhostState::Chasing);
-			break;
-		case EScrubbyKumanForm::GrownTelegraph:
-			Ghost->SetGhostState(EScrubbyGhostState::Attack);
-			Ghost->SetAttackPhase(EScrubbyGhostAttackPhase::Warning);
-			break;
-		case EScrubbyKumanForm::GrownLunge:
-			Ghost->SetGhostState(EScrubbyGhostState::Attack);
-			Ghost->SetAttackPhase(EScrubbyGhostAttackPhase::Hit);
-			break;
-		case EScrubbyKumanForm::GrownRecovery:
-			Ghost->SetGhostState(EScrubbyGhostState::Attack);
-			Ghost->SetAttackPhase(EScrubbyGhostAttackPhase::Recovery);
-			break;
+			SyncGhostStateToKumanForm(Ghost, NewForm);
 		}
 	}
 
 	OnRep_KumanForm(OldForm);
+}
+
+void UScrubbyKumanBehaviorComponent::SyncGhostStateToKumanForm(AScrubbyGhostCharacter* Ghost, EScrubbyKumanForm Form) const
+{
+	if (!Ghost)
+	{
+		return;
+	}
+
+	switch (Form)
+	{
+	case EScrubbyKumanForm::Child:
+	case EScrubbyKumanForm::Resting:
+		Ghost->SetCurrentTarget(nullptr);
+		Ghost->SetAttackPhase(EScrubbyGhostAttackPhase::None);
+		Ghost->SetGhostState(EScrubbyGhostState::Roaming);
+		break;
+	case EScrubbyKumanForm::Staring:
+	case EScrubbyKumanForm::Transforming:
+		Ghost->SetAttackPhase(EScrubbyGhostAttackPhase::None);
+		Ghost->SetGhostState(EScrubbyGhostState::Idle);
+		break;
+	case EScrubbyKumanForm::GrownChasing:
+		Ghost->SetAttackPhase(EScrubbyGhostAttackPhase::None);
+		Ghost->SetGhostState(EScrubbyGhostState::Chasing);
+		break;
+	case EScrubbyKumanForm::GrownTelegraph:
+		Ghost->SetGhostState(EScrubbyGhostState::Attack);
+		Ghost->SetAttackPhase(EScrubbyGhostAttackPhase::Warning);
+		break;
+	case EScrubbyKumanForm::GrownLunge:
+		Ghost->SetGhostState(EScrubbyGhostState::Attack);
+		Ghost->SetAttackPhase(EScrubbyGhostAttackPhase::Hit);
+		break;
+	case EScrubbyKumanForm::GrownRecovery:
+		Ghost->SetGhostState(EScrubbyGhostState::Attack);
+		Ghost->SetAttackPhase(EScrubbyGhostAttackPhase::Recovery);
+		break;
+	}
 }
 
 void UScrubbyKumanBehaviorComponent::TryChildKickNearbyWork()
