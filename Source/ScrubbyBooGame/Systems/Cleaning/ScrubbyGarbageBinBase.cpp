@@ -100,12 +100,8 @@ bool AScrubbyGarbageBinBase::ServerCollectGarbageActor(AActor* CandidateActor, A
 		return false;
 	}
 
-	if (!Cleanable->CompleteCollection(InstigatorPawn))
-	{
-		return false;
-	}
-
-	// Ensure any player still gripping this garbage releases it cleanly on the Server.
+	// Release any player gripping this garbage BEFORE disabling collision/physics in CompleteCollection.
+	APawn* EffectiveInstigator = InstigatorPawn;
 	if (UWorld* World = GetWorld())
 	{
 		if (UScrubbyGrabRegistrySubsystem* Registry = World->GetSubsystem<UScrubbyGrabRegistrySubsystem>())
@@ -116,6 +112,10 @@ bool AScrubbyGarbageBinBase::ServerCollectGarbageActor(AActor* CandidateActor, A
 			{
 				if (IsValid(HolderPawn))
 				{
+					if (!EffectiveInstigator)
+					{
+						EffectiveInstigator = HolderPawn;
+					}
 					if (UScrubbyGrabSyncComponent* GrabSync = HolderPawn->FindComponentByClass<UScrubbyGrabSyncComponent>())
 					{
 						GrabSync->ForceReleaseActor(CandidateActor);
@@ -123,6 +123,11 @@ bool AScrubbyGarbageBinBase::ServerCollectGarbageActor(AActor* CandidateActor, A
 				}
 			}
 		}
+	}
+
+	if (!Cleanable->CompleteCollection(EffectiveInstigator))
+	{
+		return false;
 	}
 
 	PendingGarbageActors.Remove(CandidateActor);

@@ -42,6 +42,10 @@ protected:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Cleaning")
 	FName AutoCleanZoneComponentName = FName(TEXT("HeadCleanZone"));
 
+	/** When true, solid mesh primitives on this tool ignore ECC_Pawn so unheld/spawned tools never slingshot or block Players or Ghosts. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Cleaning")
+	bool bIgnorePawnCollision = true;
+
 	/** Blueprint hook fired on Server and all Clients whenever the tool's holder pawn or hand count changes. */
 	UFUNCTION(BlueprintImplementableEvent, Category = "ScrubbyBoo|Cleaning")
 	void BP_OnToolHolderChanged(APawn* NewHolder, int32 NewHandCount);

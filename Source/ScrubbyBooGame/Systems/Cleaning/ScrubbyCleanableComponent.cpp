@@ -2,6 +2,7 @@
 
 #include "Systems/Cleaning/ScrubbyCleanableComponent.h"
 
+#include "Components/PrimitiveComponent.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "GameFramework/Pawn.h"
@@ -160,19 +161,43 @@ void UScrubbyCleanableComponent::RestoreVisibilityAndCollision()
 			OwnerActor->SetActorEnableCollision(true);
 		}
 	}
+
+	for (const TWeakObjectPtr<UPrimitiveComponent>& WeakPrim : PhysicsDisabledOnCompleteComponents)
+	{
+		if (UPrimitiveComponent* Prim = WeakPrim.Get())
+		{
+			Prim->SetEnableGravity(true);
+			Prim->SetSimulatePhysics(true);
+		}
+	}
+	PhysicsDisabledOnCompleteComponents.Reset();
 }
 
 void UScrubbyCleanableComponent::ApplyCompletionSideEffects()
 {
 	if (AActor* OwnerActor = GetOwner())
 	{
+		if (bDisableCollisionOnComplete)
+		{
+			PhysicsDisabledOnCompleteComponents.Reset();
+			for (UActorComponent* Comp : OwnerActor->GetComponents())
+			{
+				if (UPrimitiveComponent* Prim = Cast<UPrimitiveComponent>(Comp))
+				{
+					if (Prim->IsSimulatingPhysics())
+					{
+						PhysicsDisabledOnCompleteComponents.Add(Prim);
+						Prim->SetPhysicsLinearVelocity(FVector::ZeroVector);
+						Prim->SetEnableGravity(false);
+						Prim->SetSimulatePhysics(false);
+					}
+				}
+			}
+			OwnerActor->SetActorEnableCollision(false);
+		}
 		if (bHideOwnerOnComplete)
 		{
 			OwnerActor->SetActorHiddenInGame(true);
-		}
-		if (bDisableCollisionOnComplete)
-		{
-			OwnerActor->SetActorEnableCollision(false);
 		}
 	}
 

@@ -73,6 +73,13 @@ void UScrubbyCleaningProgressComponent::RegisterCleanable(UScrubbyCleanableCompo
 	}
 
 	const TWeakObjectPtr<UScrubbyCleanableComponent> WeakCleanable(Cleanable);
+	FCleanableRegistrationMeta& Meta = RegisteredCleanableMeta.FindOrAdd(WeakCleanable);
+	Meta.OwnerActorKey = FObjectKey(Cleanable->GetOwner());
+	Meta.DirtType = Cleanable->GetDirtType();
+	Meta.TaskWeight = FMath::Max(0.1f, Cleanable->GetTaskWeight());
+	Meta.bMandatory = Cleanable->IsMandatory();
+	Meta.bWasCompleted = Cleanable->IsCompleted();
+
 	if (RegisteredCleanables.Contains(WeakCleanable))
 	{
 		return;
@@ -227,7 +234,9 @@ void UScrubbyCleaningProgressComponent::ServerApplyPlayerCountScalingAndSeed(int
 	for (int32 i = KeepCount; i < ActiveList.Num(); ++i)
 	{
 		UScrubbyCleanableComponent* Excess = ActiveList[i];
-		RegisteredCleanables.Remove(TWeakObjectPtr<UScrubbyCleanableComponent>(Excess));
+		const TWeakObjectPtr<UScrubbyCleanableComponent> WeakExcess(Excess);
+		RegisteredCleanables.Remove(WeakExcess);
+		RegisteredCleanableMeta.Remove(WeakExcess);
 		if (AActor* OwnerActor = Excess->GetOwner())
 		{
 			OwnerActor->SetActorHiddenInGame(true);
@@ -322,11 +331,23 @@ void UScrubbyCleaningProgressComponent::OnRep_CleaningProgress()
 	}
 }
 
-void UScrubbyCleaningProgressComponent::HandleCleanableCompleted(AActor* /*CleanableActor*/, EScrubbyDirtType /*CompletedDirtType*/)
+void UScrubbyCleaningProgressComponent::HandleCleanableCompleted(AActor* CleanableActor, EScrubbyDirtType /*CompletedDirtType*/)
 {
 	if (!HasOwnerAuthority())
 	{
 		return;
+	}
+
+	if (CleanableActor)
+	{
+		const FObjectKey ActorKey(CleanableActor);
+		for (TPair<TWeakObjectPtr<UScrubbyCleanableComponent>, FCleanableRegistrationMeta>& Pair : RegisteredCleanableMeta)
+		{
+			if (Pair.Value.OwnerActorKey == ActorKey)
+			{
+				Pair.Value.bWasCompleted = true;
+			}
+		}
 	}
 
 	RecalculateCountsFromRegistered();
@@ -360,12 +381,50 @@ void UScrubbyCleaningProgressComponent::RecalculateCountsFromRegistered()
 	}
 
 	FScrubbyCleaningProgress NewProgress;
+	NewProgress.StainTotal = ArchivedCompletedStainTotal;
+	NewProgress.CobwebTotal = ArchivedCompletedCobwebTotal;
+	NewProgress.GarbageTotal = ArchivedCompletedGarbageTotal;
+	NewProgress.MandatoryTotal = ArchivedCompletedMandatoryTotal;
+	NewProgress.TotalWeight = ArchivedCompletedWeight;
+	NewProgress.CompletedWeight = ArchivedCompletedWeight;
 
 	for (auto It = RegisteredCleanables.CreateIterator(); It; ++It)
 	{
 		const UScrubbyCleanableComponent* Cleanable = It->Get();
 		if (!IsValid(Cleanable))
 		{
+			FCleanableRegistrationMeta Meta;
+			if (RegisteredCleanableMeta.RemoveAndCopyValue(*It, Meta) && Meta.bWasCompleted)
+			{
+				const float ArchivedWeight = FMath::Max(0.1f, Meta.TaskWeight);
+				ArchivedCompletedWeight += ArchivedWeight;
+				NewProgress.TotalWeight += ArchivedWeight;
+				NewProgress.CompletedWeight += ArchivedWeight;
+
+				if (Meta.bMandatory)
+				{
+					++ArchivedCompletedMandatoryTotal;
+					++NewProgress.MandatoryTotal;
+				}
+
+				switch (Meta.DirtType)
+				{
+				case EScrubbyDirtType::Stain:
+					++ArchivedCompletedStainTotal;
+					++NewProgress.StainTotal;
+					break;
+				case EScrubbyDirtType::Cobweb:
+					++ArchivedCompletedCobwebTotal;
+					++NewProgress.CobwebTotal;
+					break;
+				case EScrubbyDirtType::Garbage:
+					++ArchivedCompletedGarbageTotal;
+					++NewProgress.GarbageTotal;
+					break;
+				default:
+					break;
+				}
+			}
 			It.RemoveCurrent();
 			continue;
 		}
@@ -374,6 +433,13 @@ void UScrubbyCleaningProgressComponent::RecalculateCountsFromRegistered()
 		const bool bRemaining = !bCompleted;
 		const float Weight = FMath::Max(0.1f, Cleanable->GetTaskWeight());
 		const float CleanFraction = bCompleted ? 1.0f : FMath::Clamp(Cleanable->GetCleaningProgress(), 0.0f, 1.0f);
+
+		FCleanableRegistrationMeta& Meta = RegisteredCleanableMeta.FindOrAdd(*It);
+		Meta.OwnerActorKey = FObjectKey(Cleanable->GetOwner());
+		Meta.DirtType = Cleanable->GetDirtType();
+		Meta.TaskWeight = Weight;
+		Meta.bMandatory = Cleanable->IsMandatory();
+		Meta.bWasCompleted = bCompleted;
 
 		NewProgress.TotalWeight += Weight;
 		NewProgress.CompletedWeight += Weight * CleanFraction;

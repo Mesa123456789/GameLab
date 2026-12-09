@@ -32,6 +32,11 @@ AScrubbyPlayerBase::AScrubbyPlayerBase()
 	PlayerPhysicsComponent = CreateDefaultSubobject<UScrubbyPlayerPhysicsComponent>(TEXT("PlayerPhysicsComponent"));
 	DurabilityComponent = CreateDefaultSubobject<UScrubbyDurabilityComponent>(TEXT("DurabilityComponent"));
 	RevivalComponent = CreateDefaultSubobject<UScrubbyRevivalComponent>(TEXT("RevivalComponent"));
+
+	if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
+	{
+		MoveComp->bEnablePhysicsInteraction = false;
+	}
 }
 
 void AScrubbyPlayerBase::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
@@ -66,6 +71,11 @@ void AScrubbyPlayerBase::BeginPlay()
 	}
 
 	Super::BeginPlay();
+
+	if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
+	{
+		MoveComp->bEnablePhysicsInteraction = false;
+	}
 
 	CacheDefaultMeshAndCapsuleSettings();
 

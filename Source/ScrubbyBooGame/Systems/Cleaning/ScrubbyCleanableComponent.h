@@ -9,6 +9,7 @@
 
 class AActor;
 class APawn;
+class UPrimitiveComponent;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnScrubbyCleanableProgressChanged, float, NewProgress);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnScrubbyCleanableCompleted, AActor*, CleanableActor, EScrubbyDirtType, CompletedDirtType);
@@ -130,4 +131,5 @@ private:
 
 	bool bCompletionBroadcasted = false;
 	double LastCompletedServerTime = -1000.0;
+	TArray<TWeakObjectPtr<UPrimitiveComponent>> PhysicsDisabledOnCompleteComponents;
 };
