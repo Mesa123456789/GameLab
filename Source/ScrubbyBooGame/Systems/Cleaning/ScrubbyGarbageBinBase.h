@@ -79,7 +79,7 @@ protected:
 
 	/** When true, garbage overlapping the collection zone is collected immediately even if still held in hand. When false, it waits until released. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Cleaning")
-	bool bCollectWhileHeld = false;
+	bool bCollectWhileHeld = true;
 
 	/** Polling interval (seconds) on Server for garbage released while already inside the collection zone. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Cleaning", meta = (ClampMin = "0.05", ClampMax = "1.0"))

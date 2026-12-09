@@ -586,6 +586,12 @@ void AScrubbyGhostAIController::TickDefaultStateMachine()
 		return;
 	}
 
+	if (Ghost->IsInKnockbackStagger())
+	{
+		bHasActiveMoveGoal = false;
+		return;
+	}
+
 	StateElapsedSeconds += DeltaSeconds;
 	const EScrubbyGhostState State = Ghost->GetCurrentGhostState();
 
@@ -896,6 +902,10 @@ void AScrubbyGhostAIController::TickDefaultStateMachine()
 
 		if (StateElapsedSeconds < WarningEnd)
 		{
+			if (IsValid(CurrentTarget))
+			{
+				SetFocus(CurrentTarget);
+			}
 			Ghost->SetAttackPhase(EScrubbyGhostAttackPhase::Warning);
 		}
 		else if (StateElapsedSeconds < HitEnd)

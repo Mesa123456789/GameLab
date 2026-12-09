@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
 #include "Shared/ScrubbyMultiplayerTypes.h"
+#include "UObject/ObjectKey.h"
 #include "ScrubbyCleaningProgressComponent.generated.h"
 
 class AActor;
@@ -114,11 +115,26 @@ protected:
 	void HandleCleanableRedirtied(AActor* CleanableActor, EScrubbyDirtType DirtType, float NewProgress);
 
 private:
+	struct FCleanableRegistrationMeta
+	{
+		FObjectKey OwnerActorKey;
+		EScrubbyDirtType DirtType = EScrubbyDirtType::Stain;
+		float TaskWeight = 1.0f;
+		bool bMandatory = true;
+		bool bWasCompleted = false;
+	};
+
 	void RecalculateCountsFromRegistered();
 	bool HasOwnerAuthority() const;
 	static float ComputeRemainingPercent(int32 Total, int32 Remaining);
 
 	TSet<TWeakObjectPtr<UScrubbyCleanableComponent>> RegisteredCleanables;
+	TMap<TWeakObjectPtr<UScrubbyCleanableComponent>, FCleanableRegistrationMeta> RegisteredCleanableMeta;
+	int32 ArchivedCompletedStainTotal = 0;
+	int32 ArchivedCompletedCobwebTotal = 0;
+	int32 ArchivedCompletedGarbageTotal = 0;
+	int32 ArchivedCompletedMandatoryTotal = 0;
+	float ArchivedCompletedWeight = 0.0f;
 	bool bAllCompletedBroadcasted = false;
 	float InitialBaseTotalWeight = 0.0f;
 	float AccumulatedRedirtyWeight = 0.0f;

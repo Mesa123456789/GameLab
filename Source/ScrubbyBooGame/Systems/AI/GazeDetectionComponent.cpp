@@ -7,6 +7,7 @@
 #include "GameFramework/PlayerController.h"
 #include "Net/UnrealNetwork.h"
 #include "Systems/AI/ScrubbyGhostCharacter.h"
+#include "Systems/Player/ScrubbyDurabilityComponent.h"
 
 UGazeDetectionComponent::UGazeDetectionComponent()
 {
@@ -73,12 +74,31 @@ void UGazeDetectionComponent::EvaluateGazeOnServer()
 		}
 	}
 
+	const AScrubbyGhostCharacter* OwnerGhost = Cast<AScrubbyGhostCharacter>(OwnerActor);
 	int32 CurrentWatchers = 0;
 	for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It)
 	{
 		const APlayerController* PC = It->Get();
 		const APawn* PlayerPawn = PC ? PC->GetPawn() : nullptr;
-		if (PlayerPawn && IsPlayerWatchingOwner(PlayerPawn))
+		if (!IsValid(PlayerPawn))
+		{
+			continue;
+		}
+
+		if (const UScrubbyDurabilityComponent* DurabilityComp = PlayerPawn->FindComponentByClass<UScrubbyDurabilityComponent>())
+		{
+			if (DurabilityComp->IsSoulDetached())
+			{
+				continue;
+			}
+		}
+
+		if (OwnerGhost && !OwnerGhost->BP_CanTargetActor(PlayerPawn))
+		{
+			continue;
+		}
+
+		if (IsPlayerWatchingOwner(PlayerPawn))
 		{
 			++CurrentWatchers;
 		}

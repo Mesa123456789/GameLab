@@ -57,6 +57,22 @@ enum class EScrubbyGhostAttackPhase : uint8
 };
 
 /**
+ * Outcome of a held-tool swing impact against a ghost (for distinct stun/bonk/poise feedback).
+ */
+UENUM(BlueprintType)
+enum class EScrubbyGhostBonkResult : uint8
+{
+	/** Mop Lv.3 (or test override) stunned or countered the ghost. */
+	Stunned UMETA(DisplayName = "Stunned"),
+
+	/** Hit launched/knocked back the ghost without triggering a full stun. */
+	KnockedBack UMETA(DisplayName = "Knocked Back"),
+
+	/** Hit connected during knockback cooldown or Attack::Hit poise (audio/VFX only). */
+	PoiseBlocked UMETA(DisplayName = "Poise Blocked")
+};
+
+/**
  * Anti-spam rule controlling how often a ghost can JumpScare the same player.
  */
 UENUM(BlueprintType)

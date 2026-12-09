@@ -85,6 +85,8 @@ public:
 
 	virtual bool IsInCustomCounterWindow() const override { return PuppetPhase == EScrubbyPuppetPhase::Reaching; }
 	virtual void OnGhostCountered() override;
+	virtual void OnGhostStunned(float Duration) override;
+	virtual void OnGhostStunEnded() override;
 	virtual bool OnGhostPushedByChant(FVector PushDirection, float PushDistanceCm, bool bInterruptTelegraph) override;
 	virtual void OnChaosDirectorStimulus(FVector TargetLocation, AActor* TargetActor, bool bUrgent) override;
 
@@ -172,7 +174,8 @@ protected:
 
 private:
 	void TickPuppetServer();
-	void SetPuppetPhaseOnServer(EScrubbyPuppetPhase NewPhase);
+	void SetPuppetPhaseOnServer(EScrubbyPuppetPhase NewPhase, bool bSyncGhostState = true);
+	void SyncGhostStateToPuppetPhase(AScrubbyGhostCharacter* Ghost, EScrubbyPuppetPhase Phase) const;
 	APawn* FindBestToolHolderTarget() const;
 	void StartTugOfWar(APawn* TargetPawn);
 	void ResolveTugOfWar(bool bPlayerWon, bool bApplyLossPenalty);
@@ -181,6 +184,9 @@ private:
 	FTimerHandle LogicTimerHandle;
 	double UnwatchedStartTime = -1.0;
 	double PhaseStartTime = 0.0;
+	double StunPauseStartTime = -1.0;
 	float SkillCheckCursorDir = 1.0f;
 	TWeakObjectPtr<APawn> ActiveTugTarget;
+	TWeakObjectPtr<AActor> LastMoveTarget;
+	FVector LastMoveTargetLocation = FVector::ZeroVector;
 };

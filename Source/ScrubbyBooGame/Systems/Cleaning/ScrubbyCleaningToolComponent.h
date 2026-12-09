@@ -117,6 +117,10 @@ protected:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Cleaning")
 	bool bAllowMultiPlayerGrab = false;
 
+	/** Extra sphere-overlap padding (cm) around HeadCleanZone so thin ceiling cobwebs and floor stains remain reachable against surfaces. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Cleaning", meta = (ClampMin = "0.0", ClampMax = "60.0"))
+	float CleanZoneExtraReachPadding = 10.0f;
+
 	/** Equipment upgrade level (1..3). Lv.2 speeds up cleaning; Lv.3 Mop unlocks Counter-Swing. */
 	UPROPERTY(EditAnywhere, ReplicatedUsing = OnRep_ToolLevel, BlueprintReadOnly, Category = "ScrubbyBoo|Cleaning", meta = (ClampMin = "1", ClampMax = "3"))
 	int32 ToolLevel = 1;

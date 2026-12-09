@@ -233,7 +233,8 @@ namespace
 			SafeActorLoc = SafeCenter - BoundsOffset;
 		}
 
-		// Pass 2: Pull long tools (e.g., BP_Mop, BP_CobwebBroom) back along wall/ceiling normals so their head doesn't poke through.
+		// Pass 2: Pull long tools (e.g., BP_Mop, BP_CobwebBroom) back gently along wall/ceiling normals
+		// while leaving ~0.5cm ceiling / ~2cm wall clearance so broom heads can still touch cobwebs & corners.
 		if (TipOffset.SizeSquared() > FMath::Square(15.0f))
 		{
 			const FVector TipPos = SafeActorLoc + TipOffset;
@@ -244,12 +245,14 @@ namespace
 				TipPos,
 				FQuat::Identity,
 				WorldObjParams,
-				FCollisionShape::MakeSphere(8.0f),
+				FCollisionShape::MakeSphere(2.0f),
 				WorldQueryParams))
 			{
 				if (TipHit.ImpactNormal.Z < 0.65f)
 				{
-					const FVector SafeTipPoint = TipHit.Location + (TipHit.ImpactNormal * 4.0f);
+					const bool bIsCeiling = (TipHit.ImpactNormal.Z < -0.65f);
+					const float SurfaceMargin = bIsCeiling ? 0.5f : 2.0f;
+					const FVector SafeTipPoint = TipHit.ImpactPoint + (TipHit.ImpactNormal * SurfaceMargin);
 					const float PenetrationAlongNormal = FVector::DotProduct(SafeTipPoint - TipPos, TipHit.ImpactNormal);
 					if (PenetrationAlongNormal > 0.0f)
 					{

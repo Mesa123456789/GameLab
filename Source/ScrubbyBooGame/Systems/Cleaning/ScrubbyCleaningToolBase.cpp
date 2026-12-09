@@ -45,6 +45,28 @@ void AScrubbyCleaningToolBase::BeginPlay()
 			}
 		}
 	}
+
+	if (bIgnorePawnCollision)
+	{
+		static const FName GrabAssistName(TEXT("GrabAssistCollision"));
+		static const FName OverlapAllDynamicName(TEXT("OverlapAllDynamic"));
+
+		for (UActorComponent* Comp : GetComponents())
+		{
+			if (UPrimitiveComponent* Prim = Cast<UPrimitiveComponent>(Comp))
+			{
+				const FName CompName = Prim->GetFName();
+				if (CompName == AutoCleanZoneComponentName
+					|| CompName == GrabAssistName
+					|| Prim->GetCollisionProfileName() == OverlapAllDynamicName)
+				{
+					continue;
+				}
+
+				Prim->SetCollisionResponseToChannel(ECC_Pawn, ECR_Ignore);
+			}
+		}
+	}
 }
 
 void AScrubbyCleaningToolBase::RegisterCleanZone(UPrimitiveComponent* InCleanZone)

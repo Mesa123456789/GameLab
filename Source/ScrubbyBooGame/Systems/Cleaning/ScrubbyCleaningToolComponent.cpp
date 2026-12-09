@@ -3,6 +3,7 @@
 #include "Systems/Cleaning/ScrubbyCleaningToolComponent.h"
 
 #include "Components/PrimitiveComponent.h"
+#include "Engine/OverlapResult.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "GameFramework/Pawn.h"
@@ -245,6 +246,39 @@ void UScrubbyCleaningToolComponent::PerformServerCleaningTick()
 
 	TArray<AActor*> OverlappingActors;
 	Zone->GetOverlappingActors(OverlappingActors);
+
+	if (CleanZoneExtraReachPadding > 0.0f)
+	{
+		if (UWorld* World = GetWorld())
+		{
+			FCollisionObjectQueryParams ObjParams;
+			ObjParams.AddObjectTypesToQuery(ECC_WorldDynamic);
+			ObjParams.AddObjectTypesToQuery(ECC_WorldStatic);
+
+			FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(ScrubbyCleanZoneFallbackOverlap), false);
+			QueryParams.AddIgnoredActor(GetOwner());
+			QueryParams.AddIgnoredActor(CurrentHolder);
+
+			const float ProbeRadius = FMath::Max(static_cast<float>(Zone->Bounds.SphereRadius), 12.0f) + CleanZoneExtraReachPadding;
+			TArray<FOverlapResult> FallbackOverlaps;
+			if (World->OverlapMultiByObjectType(
+				FallbackOverlaps,
+				Zone->GetComponentLocation(),
+				FQuat::Identity,
+				ObjParams,
+				FCollisionShape::MakeSphere(ProbeRadius),
+				QueryParams))
+			{
+				for (const FOverlapResult& Overlap : FallbackOverlaps)
+				{
+					if (AActor* OverlapActor = Overlap.GetActor())
+					{
+						OverlappingActors.AddUnique(OverlapActor);
+					}
+				}
+			}
+		}
+	}
 
 	const float DeltaProgress = CleaningInterval / GetEffectiveCleaningDuration();
 	bool bCleanedAnyThisTick = false;
