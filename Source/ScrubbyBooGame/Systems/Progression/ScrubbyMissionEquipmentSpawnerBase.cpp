@@ -5,6 +5,7 @@
 #include "Components/SceneComponent.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
+#include "ScrubbyBooGame.h"
 #include "Systems/Cleaning/ScrubbyCleaningToolComponent.h"
 #include "Systems/Progression/ScrubbyLoadoutItemTagComponent.h"
 #include "Systems/Progression/ScrubbyProgressionSubsystem.h"
@@ -43,8 +44,12 @@ void AScrubbyMissionEquipmentSpawnerBase::BeginPlay()
 		for (int32 i = 0; i < FMath::Max(1, Starter.Count); ++i)
 		{
 			const FTransform SlotTM = ComputeGridSlotTransform(SlotIndex++);
-			if (SpawnEquipmentActor(Starter.ActorClass, SlotTM, Starter.ToolLevelOverride))
+			if (AActor* SpawnedStarter = SpawnEquipmentActor(Starter.ActorClass, SlotTM, Starter.ToolLevelOverride))
 			{
+				UE_LOG(LogScrubbyBooGame, Log, TEXT("[EquipmentSpawner] Spawned starter %s (Replicates=%s, ToolLevelOverride=%d)."),
+					*GetNameSafe(SpawnedStarter),
+					SpawnedStarter->GetIsReplicated() ? TEXT("true") : TEXT("false"),
+					Starter.ToolLevelOverride);
 				++StarterSpawned;
 			}
 		}
@@ -81,7 +86,21 @@ void AScrubbyMissionEquipmentSpawnerBase::BeginPlay()
 								if (TagComp)
 								{
 									TagComp->RegisterComponent();
-									TagComp->ServerInitializeTag(Entry.ItemId, Entry.OwnerPlayerId, Entry.OwnerPlayerName);
+									TagComp->ServerInitializeTag(Entry.ItemId, Entry.OwnerPlayerId, Entry.OwnerPlayerName, Entry.OwnerUniqueNetId);
+								}
+
+								if (!Spawned->GetIsReplicated())
+								{
+									UE_LOG(LogScrubbyBooGame, Warning,
+										TEXT("[EquipmentSpawner] Purchased item '%s' (%s) has bReplicates=false! Clients will not see or grab it."),
+										*Entry.ItemId.ToString(), *GetNameSafe(Spawned));
+								}
+								else
+								{
+									UE_LOG(LogScrubbyBooGame, Log,
+										TEXT("[EquipmentSpawner] Spawned purchased '%s' (%s, ToolLevel=%d) for buyer '%s' (PlayerId=%d, NetId=%s)."),
+										*Entry.ItemId.ToString(), *GetNameSafe(Spawned), ItemDef.ToolLevelOverride,
+										*Entry.OwnerPlayerName, Entry.OwnerPlayerId, *Entry.OwnerUniqueNetId);
 								}
 								++PurchasedSpawned;
 							}

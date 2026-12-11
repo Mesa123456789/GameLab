@@ -23,7 +23,7 @@ public:
 
 	/** Server-only initializer binding this spawned item to its catalog ItemId and owning player. */
 	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "ScrubbyBoo|Shop")
-	void ServerInitializeTag(FName InItemId, int32 InOwnerPlayerId, const FString& InOwnerPlayerName);
+	void ServerInitializeTag(FName InItemId, int32 InOwnerPlayerId, const FString& InOwnerPlayerName, const FString& InOwnerUniqueNetId = TEXT(""));
 
 	/** Returns the catalog ItemId of this purchased item. */
 	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|Shop")
@@ -36,6 +36,10 @@ public:
 	/** Returns the display name of the player who brought this item. */
 	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|Shop")
 	const FString& GetOwnerPlayerName() const { return OwnerPlayerName; }
+
+	/** Returns the UniqueNetId string of the player who brought this item (empty if unavailable). */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|Shop")
+	const FString& GetOwnerUniqueNetId() const { return OwnerUniqueNetId; }
 
 	/** Returns true if this actor is a purchased Loadout item (false for free default starter items). */
 	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|Shop")
@@ -50,6 +54,9 @@ protected:
 
 	UPROPERTY(Replicated, BlueprintReadOnly, Category = "ScrubbyBoo|Shop")
 	FString OwnerPlayerName;
+
+	UPROPERTY(Replicated, BlueprintReadOnly, Category = "ScrubbyBoo|Shop")
+	FString OwnerUniqueNetId;
 
 	UPROPERTY(Replicated, BlueprintReadOnly, Category = "ScrubbyBoo|Shop")
 	bool bIsPurchasedLoadoutItem = false;

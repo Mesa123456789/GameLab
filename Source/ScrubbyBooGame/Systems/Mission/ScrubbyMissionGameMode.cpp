@@ -170,6 +170,10 @@ void AScrubbyMissionGameMode::ServerReturnToLobby()
 	if (UWorld* World = GetWorld())
 	{
 		World->GetTimerManager().ClearTimer(ReturnToLobbyTimerHandle);
+		bUseSeamlessTravel = bUseSeamlessTravelForReturnToLobby;
+		UE_LOG(LogScrubbyBooGame, Log, TEXT("Mission returning to Lobby: %s (Seamless=%s)"),
+			*ReturnLobbyMapPath,
+			bUseSeamlessTravel ? TEXT("true") : TEXT("false"));
 		World->ServerTravel(ReturnLobbyMapPath + TEXT("?listen"), false, false);
 	}
 }
@@ -336,10 +340,18 @@ void AScrubbyMissionGameMode::EndMission(bool bSuccess, EScrubbyMissionEndReason
 				}
 
 				AScrubbyMissionPlayerState* OwnerPS = nullptr;
+				const FString& TagNetId = Tag->GetOwnerUniqueNetId();
 				for (APlayerState* PS : MissionGS->PlayerArray)
 				{
 					if (AScrubbyMissionPlayerState* Candidate = Cast<AScrubbyMissionPlayerState>(PS))
 					{
+						const FUniqueNetIdRepl& CandidateUniqueId = Candidate->GetUniqueId();
+						const FString CandidateNetId = CandidateUniqueId.IsValid() ? CandidateUniqueId->ToString() : FString();
+						if (!TagNetId.IsEmpty() && CandidateNetId == TagNetId)
+						{
+							OwnerPS = Candidate;
+							break;
+						}
 						if (Candidate->GetPlayerId() == Tag->GetOwnerPlayerId()
 							|| (!Tag->GetOwnerPlayerName().IsEmpty() && Candidate->GetPlayerName() == Tag->GetOwnerPlayerName()))
 						{
@@ -351,6 +363,9 @@ void AScrubbyMissionGameMode::EndMission(bool bSuccess, EScrubbyMissionEndReason
 
 				if (OwnerPS)
 				{
+					UE_LOG(LogScrubbyBooGame, Log, TEXT("[ExitZone] Returning extracted item '%s' to buyer '%s' (PlayerId=%d)."),
+						*Tag->GetItemId().ToString(), *OwnerPS->GetPlayerName(), OwnerPS->GetPlayerId());
+
 					TArray<FScrubbyOwnedItemStack>& Stacks = ReturnedByPlayer.FindOrAdd(OwnerPS);
 					bool bMerged = false;
 					for (FScrubbyOwnedItemStack& Stack : Stacks)
@@ -369,6 +384,12 @@ void AScrubbyMissionGameMode::EndMission(bool bSuccess, EScrubbyMissionEndReason
 						NewStack.Quantity = 1;
 						Stacks.Add(NewStack);
 					}
+				}
+				else
+				{
+					UE_LOG(LogScrubbyBooGame, Warning,
+						TEXT("[ExitZone] Could not match buyer for extracted item '%s' (OwnerName='%s', OwnerPlayerId=%d, OwnerNetId='%s')."),
+						*Tag->GetItemId().ToString(), *Tag->GetOwnerPlayerName(), Tag->GetOwnerPlayerId(), *TagNetId);
 				}
 			}
 

@@ -77,6 +77,10 @@ protected:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Mission", meta = (ClampMin = "0.0", ClampMax = "60.0"))
 	float ReturnToLobbyDelaySeconds = 6.0f;
 
+	/** When false (default), returning to Lobby uses clean non-seamless ServerTravel so PlayerController swaps cleanly without SeamlessTravel crashes. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Mission")
+	bool bUseSeamlessTravelForReturnToLobby = false;
+
 	/** Deterministic seed used for Chaos Director and 1-4 player task scaling (0 = random per match). */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "ScrubbyBoo|Mission")
 	int32 MatchSeed = 0;

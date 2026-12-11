@@ -8,6 +8,7 @@
 #include "GameFramework/Actor.h"
 #include "GameFramework/GameStateBase.h"
 #include "Net/UnrealNetwork.h"
+#include "ScrubbyBooGame.h"
 #include "Systems/Cleaning/ScrubbyCleanableComponent.h"
 
 UScrubbyCleaningProgressComponent::UScrubbyCleaningProgressComponent()
@@ -351,6 +352,13 @@ void UScrubbyCleaningProgressComponent::HandleCleanableCompleted(AActor* Cleanab
 	}
 
 	RecalculateCountsFromRegistered();
+
+	UE_LOG(LogScrubbyBooGame, Log,
+		TEXT("[CleaningProgress] Completed '%s' -> Garbage=%d/%d remaining, Overall=%.1f%%."),
+		*GetNameSafe(CleanableActor),
+		CleaningProgress.GarbageRemaining,
+		CleaningProgress.GarbageTotal,
+		CleaningProgress.WeightedCompletedPercent);
 }
 
 void UScrubbyCleaningProgressComponent::HandleCleanableProgressChanged(float /*NewProgress*/)

@@ -250,6 +250,8 @@ bool AScrubbyLobbyGameState::ServerAddItemToLoadout(AScrubbyLobbyPlayerState* Pl
 	NewEntry.ItemId = ItemId;
 	NewEntry.OwnerPlayerId = OwnerId;
 	NewEntry.OwnerPlayerName = PlayerState->GetPlayerName();
+	const FUniqueNetIdRepl& OwnerUniqueId = PlayerState->GetUniqueId();
+	NewEntry.OwnerUniqueNetId = OwnerUniqueId.IsValid() ? OwnerUniqueId->ToString() : FString();
 	NewEntry.Quantity = 1;
 	MissionLoadout.Add(NewEntry);
 	OnRep_MissionLoadout();

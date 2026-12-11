@@ -7,6 +7,7 @@
 #include "GameFramework/Actor.h"
 #include "GameFramework/Pawn.h"
 #include "Net/UnrealNetwork.h"
+#include "Systems/Cleaning/ScrubbyCleaningProgressComponent.h"
 
 UScrubbyCleanableComponent::UScrubbyCleanableComponent()
 {
@@ -37,6 +38,17 @@ void UScrubbyCleanableComponent::BeginPlay()
 	if (bIsCompleted)
 	{
 		ApplyCompletionSideEffects();
+	}
+
+	if (const AActor* OwnerActor = GetOwner())
+	{
+		if (OwnerActor->HasAuthority())
+		{
+			if (UScrubbyCleaningProgressComponent* ProgressComp = UScrubbyCleaningProgressComponent::FindInWorld(this))
+			{
+				ProgressComp->RegisterCleanable(this);
+			}
+		}
 	}
 }
 
@@ -73,6 +85,11 @@ bool UScrubbyCleanableComponent::CompleteCollection(APawn* /*InstigatorPawn*/)
 	if (!OwnerActor || !OwnerActor->HasAuthority() || bIsCompleted)
 	{
 		return false;
+	}
+
+	if (UScrubbyCleaningProgressComponent* ProgressComp = UScrubbyCleaningProgressComponent::FindInWorld(this))
+	{
+		ProgressComp->RegisterCleanable(this);
 	}
 
 	CleaningProgress = 1.0f;

@@ -50,6 +50,10 @@ struct SCRUBBYBOOGAME_API FScrubbyMissionLoadoutEntry
 	UPROPERTY(BlueprintReadOnly, Category = "ScrubbyBoo|Shop")
 	FString OwnerPlayerName;
 
+	/** Replicated UniqueNetId string of the contributing player (primary match across ServerTravel). */
+	UPROPERTY(BlueprintReadOnly, Category = "ScrubbyBoo|Shop")
+	FString OwnerUniqueNetId;
+
 	/** Number of units contributed by this player for this ItemId. */
 	UPROPERTY(BlueprintReadOnly, Category = "ScrubbyBoo|Shop")
 	int32 Quantity = 1;
