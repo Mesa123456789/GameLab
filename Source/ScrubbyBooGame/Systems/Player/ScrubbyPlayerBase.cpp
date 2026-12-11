@@ -98,20 +98,22 @@ void AScrubbyPlayerBase::Tick(float DeltaTime)
 {
 	Super::Tick(DeltaTime);
 
+	const float SafeDeltaTime = FMath::Min(DeltaTime, 0.05f);
+
 	if (bIsRagdolled)
 	{
 		if (HasAuthority())
 		{
-			UpdateRagdollServer(DeltaTime);
+			UpdateRagdollServer(SafeDeltaTime);
 		}
 		else
 		{
-			UpdateRagdollClientSync(DeltaTime);
+			UpdateRagdollClientSync(SafeDeltaTime);
 		}
 	}
 	else if (bIsRecoveringFromRagdoll)
 	{
-		UpdateRagdollRecovery(DeltaTime);
+		UpdateRagdollRecovery(SafeDeltaTime);
 	}
 }
 
@@ -903,9 +905,17 @@ void AScrubbyPlayerBase::UpdateRagdollServer(float /*DeltaTime*/)
 	SetActorLocation(FVector(PelvisLoc.X, PelvisLoc.Y, TargetZ), false, nullptr, ETeleportType::None);
 
 	const double Elapsed = World->GetTimeSeconds() - RagdollStartTime;
-	const float PelvisSpeed = (!RagdollPelvisBoneName.IsNone() && MeshComp->IsSimulatingPhysics(RagdollPelvisBoneName))
-		? MeshComp->GetPhysicsLinearVelocity(RagdollPelvisBoneName).Size()
-		: 0.0f;
+	float PelvisSpeed = 0.0f;
+	if (!RagdollPelvisBoneName.IsNone() && MeshComp->IsSimulatingPhysics(RagdollPelvisBoneName))
+	{
+		const FVector PelvisVel = MeshComp->GetPhysicsLinearVelocity(RagdollPelvisBoneName);
+		PelvisSpeed = PelvisVel.Size();
+		if (RagdollMaxImpulseSpeed > 0.0f && PelvisSpeed > RagdollMaxImpulseSpeed)
+		{
+			MeshComp->SetPhysicsLinearVelocity((PelvisVel / PelvisSpeed) * RagdollMaxImpulseSpeed, false, RagdollPelvisBoneName);
+			PelvisSpeed = RagdollMaxImpulseSpeed;
+		}
+	}
 
 	if ((Elapsed >= static_cast<double>(ActiveRagdollDuration) && PelvisSpeed <= RagdollSettleSpeedThreshold)
 		|| Elapsed >= static_cast<double>(MaxRagdollDuration))

@@ -7,7 +7,9 @@
 #include "Engine/World.h"
 #include "GameFramework/Pawn.h"
 #include "Net/UnrealNetwork.h"
+#include "ScrubbyBooGame.h"
 #include "Systems/Cleaning/ScrubbyCleanableComponent.h"
+#include "Systems/Cleaning/ScrubbyCleaningProgressComponent.h"
 #include "Systems/Grab/ScrubbyGrabRegistrySubsystem.h"
 #include "Systems/Grab/ScrubbyGrabSyncComponent.h"
 
@@ -34,19 +36,26 @@ void AScrubbyGarbageBinBase::BeginPlay()
 {
 	Super::BeginPlay();
 
-	// Auto-bind CollectTrigger if Blueprint did not explicitly call RegisterCollectionZone in Event BeginPlay.
-	if (!CollectionZoneComponent.IsValid() && !AutoCollectionZoneComponentName.IsNone())
+	static const FName GrabAssistName(TEXT("GrabAssistCollision"));
+	for (UActorComponent* Comp : GetComponents())
 	{
-		for (UActorComponent* Comp : GetComponents())
+		UPrimitiveComponent* Prim = Cast<UPrimitiveComponent>(Comp);
+		if (!IsValid(Prim))
 		{
-			if (UPrimitiveComponent* Prim = Cast<UPrimitiveComponent>(Comp))
-			{
-				if (Prim->GetFName() == AutoCollectionZoneComponentName)
-				{
-					RegisterCollectionZone(Prim);
-					break;
-				}
-			}
+			continue;
+		}
+
+		if (Prim->GetFName() == GrabAssistName)
+		{
+			Prim->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			Prim->SetGenerateOverlapEvents(false);
+			continue;
+		}
+
+		// Auto-bind CollectTrigger if Blueprint did not explicitly call RegisterCollectionZone in Event BeginPlay.
+		if (!CollectionZoneComponent.IsValid() && !AutoCollectionZoneComponentName.IsNone() && Prim->GetFName() == AutoCollectionZoneComponentName)
+		{
+			RegisterCollectionZone(Prim);
 		}
 	}
 
@@ -79,6 +88,12 @@ void AScrubbyGarbageBinBase::RegisterCollectionZone(UPrimitiveComponent* InColle
 
 	UnbindCollectionZone();
 	CollectionZoneComponent = InCollectionZone;
+
+	if (IsValid(InCollectionZone))
+	{
+		InCollectionZone->SetCollisionResponseToChannel(ECC_Visibility, ECR_Ignore);
+		InCollectionZone->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore);
+	}
 
 	if (HasAuthority() && IsValid(InCollectionZone))
 	{
@@ -125,6 +140,11 @@ bool AScrubbyGarbageBinBase::ServerCollectGarbageActor(AActor* CandidateActor, A
 		}
 	}
 
+	if (UScrubbyCleaningProgressComponent* ProgressComp = UScrubbyCleaningProgressComponent::FindInWorld(this))
+	{
+		ProgressComp->RegisterCleanable(Cleanable);
+	}
+
 	if (!Cleanable->CompleteCollection(EffectiveInstigator))
 	{
 		return false;
@@ -134,6 +154,8 @@ bool AScrubbyGarbageBinBase::ServerCollectGarbageActor(AActor* CandidateActor, A
 	RefreshPendingGarbageTimer();
 
 	++CollectedGarbageCount;
+	UE_LOG(LogScrubbyBooGame, Log, TEXT("[GarbageBin] %s collected '%s' (Instigator=%s, BinCount=%d)."),
+		*GetName(), *GetNameSafe(CandidateActor), *GetNameSafe(EffectiveInstigator), CollectedGarbageCount);
 	OnRep_CollectedGarbageCount();
 	return true;
 }
@@ -219,10 +241,14 @@ void AScrubbyGarbageBinBase::HandleCollectionZoneBeginOverlap(
 
 	if (bCollectWhileHeld || !IsActorCurrentlyHeld(OtherActor))
 	{
+		UE_LOG(LogScrubbyBooGame, Log, TEXT("[GarbageBin] %s CollectTrigger overlapped '%s' -> collecting immediately."),
+			*GetName(), *GetNameSafe(OtherActor));
 		ServerCollectGarbageActor(OtherActor, nullptr);
 	}
 	else
 	{
+		UE_LOG(LogScrubbyBooGame, Log, TEXT("[GarbageBin] %s CollectTrigger overlapped '%s' while held -> queued pending release."),
+			*GetName(), *GetNameSafe(OtherActor));
 		PendingGarbageActors.Add(OtherActor);
 		RefreshPendingGarbageTimer();
 	}

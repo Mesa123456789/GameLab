@@ -2,6 +2,7 @@
 
 #include "Systems/Cleaning/ScrubbyCleanableBase.h"
 
+#include "Components/PrimitiveComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Systems/Cleaning/ScrubbyCleanableComponent.h"
 
@@ -37,6 +38,19 @@ void AScrubbyCleanableBase::BeginPlay()
 	}
 
 	Super::BeginPlay();
+
+	static const FName GrabAssistName(TEXT("GrabAssistCollision"));
+	for (UActorComponent* Comp : GetComponents())
+	{
+		if (UPrimitiveComponent* Prim = Cast<UPrimitiveComponent>(Comp))
+		{
+			if (Prim->GetFName() == GrabAssistName)
+			{
+				Prim->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+				Prim->SetGenerateOverlapEvents(false);
+			}
+		}
+	}
 }
 
 bool AScrubbyCleanableBase::ApplyServerCleaningProgress(float DeltaProgress, APawn* InstigatorPawn)

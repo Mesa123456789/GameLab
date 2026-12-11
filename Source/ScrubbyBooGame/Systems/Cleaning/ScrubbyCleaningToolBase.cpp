@@ -30,47 +30,53 @@ void AScrubbyCleaningToolBase::BeginPlay()
 
 	Super::BeginPlay();
 
-	// Auto-register HeadCleanZone if Blueprint did not already register a custom component in Event BeginPlay.
-	if (CleaningToolComponent && !CleaningToolComponent->HasCleanZone() && !AutoCleanZoneComponentName.IsNone())
+	static const FName GrabAssistName(TEXT("GrabAssistCollision"));
+	static const FName OverlapAllDynamicName(TEXT("OverlapAllDynamic"));
+
+	for (UActorComponent* Comp : GetComponents())
 	{
-		for (UActorComponent* Comp : GetComponents())
+		UPrimitiveComponent* Prim = Cast<UPrimitiveComponent>(Comp);
+		if (!IsValid(Prim))
 		{
-			if (UPrimitiveComponent* Prim = Cast<UPrimitiveComponent>(Comp))
-			{
-				if (Prim->GetFName() == AutoCleanZoneComponentName)
-				{
-					CleaningToolComponent->RegisterCleanZone(Prim);
-					break;
-				}
-			}
+			continue;
 		}
-	}
 
-	if (bIgnorePawnCollision)
-	{
-		static const FName GrabAssistName(TEXT("GrabAssistCollision"));
-		static const FName OverlapAllDynamicName(TEXT("OverlapAllDynamic"));
-
-		for (UActorComponent* Comp : GetComponents())
+		const FName CompName = Prim->GetFName();
+		if (CompName == GrabAssistName)
 		{
-			if (UPrimitiveComponent* Prim = Cast<UPrimitiveComponent>(Comp))
-			{
-				const FName CompName = Prim->GetFName();
-				if (CompName == AutoCleanZoneComponentName
-					|| CompName == GrabAssistName
-					|| Prim->GetCollisionProfileName() == OverlapAllDynamicName)
-				{
-					continue;
-				}
+			Prim->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			Prim->SetGenerateOverlapEvents(false);
+			continue;
+		}
 
-				Prim->SetCollisionResponseToChannel(ECC_Pawn, ECR_Ignore);
+		if (CompName == AutoCleanZoneComponentName)
+		{
+			Prim->SetCollisionResponseToChannel(ECC_Visibility, ECR_Ignore);
+			Prim->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore);
+
+			// Auto-register HeadCleanZone if Blueprint did not already register a custom component in Event BeginPlay.
+			if (CleaningToolComponent && !CleaningToolComponent->HasCleanZone() && !AutoCleanZoneComponentName.IsNone())
+			{
+				CleaningToolComponent->RegisterCleanZone(Prim);
 			}
+			continue;
+		}
+
+		if (bIgnorePawnCollision && Prim->GetCollisionProfileName() != OverlapAllDynamicName)
+		{
+			Prim->SetCollisionResponseToChannel(ECC_Pawn, ECR_Ignore);
 		}
 	}
 }
 
 void AScrubbyCleaningToolBase::RegisterCleanZone(UPrimitiveComponent* InCleanZone)
 {
+	if (IsValid(InCleanZone))
+	{
+		InCleanZone->SetCollisionResponseToChannel(ECC_Visibility, ECR_Ignore);
+		InCleanZone->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore);
+	}
+
 	if (CleaningToolComponent)
 	{
 		CleaningToolComponent->RegisterCleanZone(InCleanZone);

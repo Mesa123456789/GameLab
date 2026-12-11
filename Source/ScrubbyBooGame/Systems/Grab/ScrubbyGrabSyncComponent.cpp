@@ -340,6 +340,14 @@ void UScrubbyGrabSyncComponent::BeginPlay()
 
 void UScrubbyGrabSyncComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	if (UWorld* World = GetWorld())
+	{
+		World->GetTimerManager().ClearTimer(LeftReachPulseTimerHandle);
+		World->GetTimerManager().ClearTimer(RightReachPulseTimerHandle);
+	}
+	bLocalEmptyReachLeft = false;
+	bLocalEmptyReachRight = false;
+
 	for (const FScrubbyDeferredPawnRestore& Entry : DeferredPawnRestores)
 	{
 		if (UPrimitiveComponent* Prim = Entry.Primitive.Get())
@@ -365,6 +373,8 @@ void UScrubbyGrabSyncComponent::EndPlay(const EEndPlayReason::Type EndPlayReason
 void UScrubbyGrabSyncComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
 {
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
+
+	const float SafeDeltaTime = FMath::Min(DeltaTime, MaxTickDeltaTime);
 
 	if (!bLocalSetupReady)
 	{
@@ -460,7 +470,7 @@ void UScrubbyGrabSyncComponent::TickComponent(float DeltaTime, ELevelTick TickTy
 					}
 					else
 					{
-						ClipState.SmoothedWorldPullback = FMath::VInterpTo(ClipState.SmoothedWorldPullback, TargetWorldPullback, DeltaTime, 22.0f);
+						ClipState.SmoothedWorldPullback = FMath::VInterpTo(ClipState.SmoothedWorldPullback, TargetWorldPullback, SafeDeltaTime, 22.0f);
 					}
 
 					const FVector FinalWorldLoc = DesiredWorldLoc + ClipState.SmoothedWorldPullback;
@@ -489,7 +499,8 @@ void UScrubbyGrabSyncComponent::TickComponent(float DeltaTime, ELevelTick TickTy
 
 	if (HasOwnerAuthority())
 	{
-		UpdateServerDrivenHeldActors(DeltaTime);
+		ClampServerPhysicsDragVelocities();
+		UpdateServerDrivenHeldActors(SafeDeltaTime);
 		if (bEnableHeldSwingImpacts)
 		{
 			UpdateServerHeldSwingImpacts(DeltaTime);
@@ -498,6 +509,11 @@ void UScrubbyGrabSyncComponent::TickComponent(float DeltaTime, ELevelTick TickTy
 	else if (IsOwnerLocallyControlled())
 	{
 		AutoSubmitClientHeldActorTransforms();
+	}
+
+	if (IsOwnerLocallyControlled())
+	{
+		UpdateLocalEmptyReachAndVisuals(SafeDeltaTime);
 	}
 
 	// Smoothly interpolate remote hand targets on all non-owning observers (both Listen Server viewing remote clients and Simulated Proxies).
@@ -513,8 +529,8 @@ void UScrubbyGrabSyncComponent::TickComponent(float DeltaTime, ELevelTick TickTy
 			}
 			else
 			{
-				SmoothedLeftLocation = FMath::VInterpTo(SmoothedLeftLocation, TargetLeftLoc, DeltaTime, RemoteAimInterpSpeed);
-				SmoothedLeftRotation = FMath::RInterpTo(SmoothedLeftRotation, RemoteAimState.LeftHandRotation, DeltaTime, RemoteAimInterpSpeed);
+				SmoothedLeftLocation = FMath::VInterpTo(SmoothedLeftLocation, TargetLeftLoc, SafeDeltaTime, RemoteAimInterpSpeed);
+				SmoothedLeftRotation = FMath::RInterpTo(SmoothedLeftRotation, RemoteAimState.LeftHandRotation, SafeDeltaTime, RemoteAimInterpSpeed);
 			}
 			bPrevSmoothedHasLeft = true;
 		}
@@ -533,8 +549,8 @@ void UScrubbyGrabSyncComponent::TickComponent(float DeltaTime, ELevelTick TickTy
 			}
 			else
 			{
-				SmoothedRightLocation = FMath::VInterpTo(SmoothedRightLocation, TargetRightLoc, DeltaTime, RemoteAimInterpSpeed);
-				SmoothedRightRotation = FMath::RInterpTo(SmoothedRightRotation, RemoteAimState.RightHandRotation, DeltaTime, RemoteAimInterpSpeed);
+				SmoothedRightLocation = FMath::VInterpTo(SmoothedRightLocation, TargetRightLoc, SafeDeltaTime, RemoteAimInterpSpeed);
+				SmoothedRightRotation = FMath::RInterpTo(SmoothedRightRotation, RemoteAimState.RightHandRotation, SafeDeltaTime, RemoteAimInterpSpeed);
 			}
 			bPrevSmoothedHasRight = true;
 		}
@@ -550,12 +566,12 @@ void UScrubbyGrabSyncComponent::TickComponent(float DeltaTime, ELevelTick TickTy
 		}
 		else
 		{
-			SmoothedAimPitch = FMath::FInterpTo(SmoothedAimPitch, RemoteAimState.AimPitch, DeltaTime, RemoteAimInterpSpeed);
+			SmoothedAimPitch = FMath::FInterpTo(SmoothedAimPitch, RemoteAimState.AimPitch, SafeDeltaTime, RemoteAimInterpSpeed);
 		}
 
 		if (!HasOwnerAuthority())
 		{
-			UpdateRemoteObservedHeldActors(DeltaTime);
+			UpdateRemoteObservedHeldActors(SafeDeltaTime);
 		}
 
 		if (const UWorld* World = GetWorld())
@@ -580,12 +596,35 @@ void UScrubbyGrabSyncComponent::RequestGrab(EScrubbyHandSide Hand, AActor* Targe
 	}
 	else if (IsOwnerLocallyControlled())
 	{
+		if (!TargetActor->GetIsReplicated())
+		{
+			UE_LOG(LogScrubbyBooGame, Warning,
+				TEXT("Client %s attempted to grab non-replicated actor %s — Server_RequestGrab will receive nullptr! Enable Replicates on this Blueprint."),
+				*GetNameSafe(GetOwner()), *GetNameSafe(TargetActor));
+		}
 		Server_RequestGrab(Hand, TargetActor, TargetComponent, RequestedHoldMode);
 	}
 }
 
 void UScrubbyGrabSyncComponent::RequestRelease(EScrubbyHandSide Hand)
 {
+	if (Hand == EScrubbyHandSide::Left)
+	{
+		bLocalEmptyReachLeft = false;
+		if (UWorld* World = GetWorld())
+		{
+			World->GetTimerManager().ClearTimer(LeftReachPulseTimerHandle);
+		}
+	}
+	else
+	{
+		bLocalEmptyReachRight = false;
+		if (UWorld* World = GetWorld())
+		{
+			World->GetTimerManager().ClearTimer(RightReachPulseTimerHandle);
+		}
+	}
+
 	if (HasOwnerAuthority())
 	{
 		Server_RequestRelease_Implementation(Hand);
@@ -598,6 +637,18 @@ void UScrubbyGrabSyncComponent::RequestRelease(EScrubbyHandSide Hand)
 
 void UScrubbyGrabSyncComponent::RequestSetReaching(EScrubbyHandSide Hand, bool bReaching)
 {
+	if (IsOwnerLocallyControlled())
+	{
+		if (Hand == EScrubbyHandSide::Left)
+		{
+			bLocalEmptyReachLeft = bReaching;
+		}
+		else
+		{
+			bLocalEmptyReachRight = bReaching;
+		}
+	}
+
 	if (HasOwnerAuthority())
 	{
 		Server_SetReaching_Implementation(Hand, bReaching);
@@ -605,6 +656,188 @@ void UScrubbyGrabSyncComponent::RequestSetReaching(EScrubbyHandSide Hand, bool b
 	else if (IsOwnerLocallyControlled())
 	{
 		Server_SetReaching(Hand, bReaching);
+	}
+}
+
+void UScrubbyGrabSyncComponent::TriggerEmptyReachPulse(EScrubbyHandSide Hand, float Duration)
+{
+	if (!IsOwnerLocallyControlled())
+	{
+		return;
+	}
+
+	RequestSetReaching(Hand, true);
+
+	if (UWorld* World = GetWorld())
+	{
+		const float EffectiveDuration = FMath::Max((Duration > 0.0f) ? Duration : DefaultEmptyReachPulseDuration, 0.05f);
+		FTimerHandle& Handle = (Hand == EScrubbyHandSide::Left) ? LeftReachPulseTimerHandle : RightReachPulseTimerHandle;
+		FTimerDelegate Delegate;
+		Delegate.BindUObject(this, &UScrubbyGrabSyncComponent::HandleEmptyReachPulseExpired, Hand);
+		World->GetTimerManager().SetTimer(Handle, Delegate, EffectiveDuration, false);
+	}
+}
+
+void UScrubbyGrabSyncComponent::HandleEmptyReachPulseExpired(EScrubbyHandSide Hand)
+{
+	if (Hand == EScrubbyHandSide::Left)
+	{
+		bLocalEmptyReachLeft = false;
+	}
+	else
+	{
+		bLocalEmptyReachRight = false;
+	}
+
+	if (!IsHandHolding(Hand))
+	{
+		RequestSetReaching(Hand, false);
+	}
+}
+
+bool UScrubbyGrabSyncComponent::GetLocalReachVisualState(
+	EScrubbyHandSide Hand,
+	FVector& OutWorldStart,
+	FVector& OutWorldEnd,
+	float& OutExtendAlpha,
+	bool& bOutIsHolding) const
+{
+	const bool bIsLeft = (Hand == EScrubbyHandSide::Left);
+	OutWorldStart = bIsLeft ? CachedLeftReachStart : CachedRightReachStart;
+	OutWorldEnd = bIsLeft ? CachedLeftReachEnd : CachedRightReachEnd;
+	OutExtendAlpha = bIsLeft ? LeftLocalReachAlpha : RightLocalReachAlpha;
+	bOutIsHolding = IsHandHolding(Hand);
+
+	if (OutWorldStart.IsZero() && OutWorldEnd.IsZero())
+	{
+		FRotator DummyRot;
+		float DummyPitch = 0.0f;
+		ComputeCameraReachEndpoints(Hand, OutWorldStart, OutWorldEnd, DummyRot, DummyPitch);
+	}
+
+	if (bOutIsHolding)
+	{
+		const FScrubbyHandSyncState& State = GetConstHandState(Hand);
+		if (IsValid(State.HeldComponent))
+		{
+			OutWorldEnd = State.HeldComponent->GetComponentLocation();
+		}
+		else if (IsValid(State.HeldActor))
+		{
+			OutWorldEnd = State.HeldActor->GetActorLocation();
+		}
+	}
+
+	return OutExtendAlpha > KINDA_SMALL_NUMBER;
+}
+
+bool UScrubbyGrabSyncComponent::ComputeCameraReachEndpoints(
+	EScrubbyHandSide Hand,
+	FVector& OutStart,
+	FVector& OutEnd,
+	FRotator& OutAimRot,
+	float& OutAimPitch) const
+{
+	const APawn* OwnerPawn = GetOwnerPawn();
+	const AController* Controller = OwnerPawn ? OwnerPawn->GetController() : nullptr;
+	const UWorld* World = GetWorld();
+	if (!OwnerPawn || !Controller || !World)
+	{
+		return false;
+	}
+
+	FVector ViewLoc = FVector::ZeroVector;
+	FRotator ViewRot = FRotator::ZeroRotator;
+	Controller->GetPlayerViewPoint(ViewLoc, ViewRot);
+
+	const FVector Forward = ViewRot.Vector();
+	const FVector Right = FRotationMatrix(ViewRot).GetUnitAxis(EAxis::Y);
+	const FVector Up = FRotationMatrix(ViewRot).GetUnitAxis(EAxis::Z);
+	const float SideSign = (Hand == EScrubbyHandSide::Left) ? -1.0f : 1.0f;
+
+	OutStart = ViewLoc + (Forward * 18.0f) + (Right * (EmptyReachSideOffset * SideSign)) + (Up * EmptyReachVerticalOffset);
+	FVector TargetPoint = ViewLoc + (Forward * EmptyReachDistance) + (Right * (EmptyReachSideOffset * 0.5f * SideSign)) + (Up * (EmptyReachVerticalOffset * 0.5f));
+
+	FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(ScrubbyEmptyReachTrace), false);
+	QueryParams.AddIgnoredActor(OwnerPawn);
+
+	FHitResult Hit;
+	if (World->LineTraceSingleByChannel(Hit, ViewLoc, ViewLoc + (Forward * EmptyReachDistance), ECC_Visibility, QueryParams))
+	{
+		TargetPoint = Hit.ImpactPoint;
+	}
+
+	OutEnd = TargetPoint;
+	OutAimRot = (TargetPoint - OutStart).GetSafeNormal().Rotation();
+	OutAimPitch = FRotator::NormalizeAxis(ViewRot.Pitch);
+	return true;
+}
+
+void UScrubbyGrabSyncComponent::UpdateLocalEmptyReachAndVisuals(float DeltaTime)
+{
+	auto UpdateHandVisual = [this, DeltaTime](
+		EScrubbyHandSide Hand,
+		bool& bLocalReachFlag,
+		float& InOutAlpha,
+		FVector& OutStart,
+		FVector& OutEnd,
+		FRotator& OutRot,
+		float& OutPitch) -> bool
+	{
+		const FScrubbyHandSyncState& State = GetConstHandState(Hand);
+		if (State.IsHolding())
+		{
+			bLocalReachFlag = false;
+		}
+
+		const bool bWantsStretch = State.IsHolding() || State.bIsReaching || bLocalReachFlag;
+		const float TargetAlpha = bWantsStretch ? 1.0f : 0.0f;
+		InOutAlpha = (EmptyReachInterpSpeed > 0.0f && DeltaTime > 0.0f)
+			? FMath::FInterpTo(InOutAlpha, TargetAlpha, DeltaTime, EmptyReachInterpSpeed)
+			: TargetAlpha;
+
+		ComputeCameraReachEndpoints(Hand, OutStart, OutEnd, OutRot, OutPitch);
+
+		if (State.IsHolding())
+		{
+			if (IsValid(State.HeldComponent))
+			{
+				OutEnd = State.HeldComponent->GetComponentLocation();
+			}
+			else if (IsValid(State.HeldActor))
+			{
+				OutEnd = State.HeldActor->GetActorLocation();
+			}
+		}
+
+		return !State.IsHolding() && (State.bIsReaching || bLocalReachFlag);
+	};
+
+	FRotator LeftRot = FRotator::ZeroRotator;
+	FRotator RightRot = FRotator::ZeroRotator;
+	float AimPitch = 0.0f;
+
+	const bool bLeftEmptyReaching = UpdateHandVisual(
+		EScrubbyHandSide::Left, bLocalEmptyReachLeft, LeftLocalReachAlpha,
+		CachedLeftReachStart, CachedLeftReachEnd, LeftRot, AimPitch);
+
+	const bool bRightEmptyReaching = UpdateHandVisual(
+		EScrubbyHandSide::Right, bLocalEmptyReachRight, RightLocalReachAlpha,
+		CachedRightReachStart, CachedRightReachEnd, RightRot, AimPitch);
+
+	if (bAutoSubmitEmptyReachTargets && (bLeftEmptyReaching || bRightEmptyReaching))
+	{
+		// Only auto-submit empty-reach IK when the other hand is not already driven by BP holding logic.
+		const bool bHasLeft = bLeftEmptyReaching || LeftHandState.IsHolding();
+		const bool bHasRight = bRightEmptyReaching || RightHandState.IsHolding();
+		const FVector LeftTarget = LeftHandState.IsHolding() && IsValid(LeftHandState.HeldActor)
+			? LeftHandState.HeldActor->GetActorLocation()
+			: CachedLeftReachEnd;
+		const FVector RightTarget = RightHandState.IsHolding() && IsValid(RightHandState.HeldActor)
+			? RightHandState.HeldActor->GetActorLocation()
+			: CachedRightReachEnd;
+
+		SubmitLocalHoldTargets(bHasLeft, LeftTarget, LeftRot, bHasRight, RightTarget, RightRot, AimPitch);
 	}
 }
 
@@ -627,7 +860,8 @@ void UScrubbyGrabSyncComponent::SubmitLocalHoldTargets(bool bHasLeft, FVector Le
 		return;
 	}
 
-	if (!LeftHandState.IsHolding() && !RightHandState.IsHolding() && !LeftHandState.bIsReaching && !RightHandState.bIsReaching)
+	const bool bAnyEmptyReaching = bLocalEmptyReachLeft || bLocalEmptyReachRight;
+	if (!LeftHandState.IsHolding() && !RightHandState.IsHolding() && !LeftHandState.bIsReaching && !RightHandState.bIsReaching && !bAnyEmptyReaching)
 	{
 		return;
 	}
@@ -645,6 +879,38 @@ void UScrubbyGrabSyncComponent::SubmitLocalHoldTargets(bool bHasLeft, FVector Le
 		return;
 	}
 	LastHoldTargetSendTime = CurrentTime;
+
+	// If Blueprint Event Tick submits false for a hand that is currently empty-air reaching,
+	// fill in the camera-ray reach target instead of wiping RemoteAimState to false.
+	if (!bHasLeft && !LeftHandState.IsHolding() && (LeftHandState.bIsReaching || bLocalEmptyReachLeft))
+	{
+		FVector ReachStart = FVector::ZeroVector;
+		FVector ReachEnd = FVector::ZeroVector;
+		FRotator ReachRot = FRotator::ZeroRotator;
+		float ComputedPitch = AimPitch;
+		if (ComputeCameraReachEndpoints(EScrubbyHandSide::Left, ReachStart, ReachEnd, ReachRot, ComputedPitch))
+		{
+			bHasLeft = true;
+			LeftLoc = ReachEnd;
+			LeftRot = ReachRot;
+			AimPitch = ComputedPitch;
+		}
+	}
+
+	if (!bHasRight && !RightHandState.IsHolding() && (RightHandState.bIsReaching || bLocalEmptyReachRight))
+	{
+		FVector ReachStart = FVector::ZeroVector;
+		FVector ReachEnd = FVector::ZeroVector;
+		FRotator ReachRot = FRotator::ZeroRotator;
+		float ComputedPitch = AimPitch;
+		if (ComputeCameraReachEndpoints(EScrubbyHandSide::Right, ReachStart, ReachEnd, ReachRot, ComputedPitch))
+		{
+			bHasRight = true;
+			RightLoc = ReachEnd;
+			RightRot = ReachRot;
+			AimPitch = ComputedPitch;
+		}
+	}
 
 	FScrubbyRemoteAimState NewState;
 	NewState.bHasLeftTarget = bHasLeft;
@@ -893,6 +1159,12 @@ bool UScrubbyGrabSyncComponent::CanLocallyGrabActor(AActor* CandidateActor) cons
 		return false;
 	}
 
+	if (!bAllowSamePlayerTwoHandGrab
+		&& (LeftHandState.HeldActor.Get() == CandidateActor || RightHandState.HeldActor.Get() == CandidateActor))
+	{
+		return false;
+	}
+
 	bool bAllowMultiPlayer = bDefaultAllowMultiPlayerGrab;
 	if (UObject* InterfaceObj = FindGrabbableInterfaceObject(CandidateActor))
 	{
@@ -1032,7 +1304,8 @@ void UScrubbyGrabSyncComponent::Server_RequestGrab_Implementation(EScrubbyHandSi
 
 	if (!IsValid(TargetActor) || TargetActor == OwnerPawn)
 	{
-		UE_LOG(LogScrubbyBooGame, Log, TEXT("Grab rejected for %s: Invalid grab target."), *OwnerPawn->GetName());
+		UE_LOG(LogScrubbyBooGame, Warning, TEXT("Grab rejected for %s: Invalid grab target (%s)."),
+			*OwnerPawn->GetName(), *GetNameSafe(TargetActor));
 		Client_NotifyGrabRejected(Hand, TargetActor, TEXT("Invalid grab target."));
 		return;
 	}
@@ -1053,7 +1326,7 @@ void UScrubbyGrabSyncComponent::Server_RequestGrab_Implementation(EScrubbyHandSi
 		FVector::DistSquared(PawnLocation, ClosestBoundsPoint));
 	if (ClosestDistSq > FMath::Square(MaxGrabReachDistance))
 	{
-		UE_LOG(LogScrubbyBooGame, Log, TEXT("Grab rejected for %s on %s: out of reach (dist=%.1f, max=%.1f)."),
+		UE_LOG(LogScrubbyBooGame, Warning, TEXT("Grab rejected for %s on %s: out of reach (dist=%.1f, max=%.1f)."),
 			*OwnerPawn->GetName(), *TargetActor->GetName(), FMath::Sqrt(ClosestDistSq), MaxGrabReachDistance);
 		Client_NotifyGrabRejected(Hand, TargetActor, TEXT("Target out of grab reach."));
 		return;
@@ -1068,7 +1341,8 @@ void UScrubbyGrabSyncComponent::Server_RequestGrab_Implementation(EScrubbyHandSi
 		EScrubbyHoldMode PreferredMode = ResolvedHoldMode;
 		if (!IScrubbyGrabbableInterface::Execute_CanBeGrabbedBy(InterfaceObj, OwnerPawn, Hand, PreferredMode))
 		{
-			UE_LOG(LogScrubbyBooGame, Log, TEXT("Grab rejected for %s on %s: target refused grab."), *OwnerPawn->GetName(), *TargetActor->GetName());
+			UE_LOG(LogScrubbyBooGame, Warning, TEXT("Grab rejected for %s on %s: target refused grab (Interface=%s)."),
+				*OwnerPawn->GetName(), *TargetActor->GetName(), *InterfaceObj->GetName());
 			Client_NotifyGrabRejected(Hand, TargetActor, TEXT("Target refused grab."));
 			return;
 		}
@@ -1082,16 +1356,22 @@ void UScrubbyGrabSyncComponent::Server_RequestGrab_Implementation(EScrubbyHandSi
 	UScrubbyGrabRegistrySubsystem* Registry = World->GetSubsystem<UScrubbyGrabRegistrySubsystem>();
 	if (Registry && !Registry->CanAcquireActor(TargetActor, OwnerPawn, bAllowMultiPlayer))
 	{
-		UE_LOG(LogScrubbyBooGame, Log, TEXT("Grab rejected for %s on %s: already held by another player."), *OwnerPawn->GetName(), *TargetActor->GetName());
+		UE_LOG(LogScrubbyBooGame, Warning, TEXT("Grab rejected for %s on %s: already held by another player."), *OwnerPawn->GetName(), *TargetActor->GetName());
 		Client_NotifyGrabRejected(Hand, TargetActor, TEXT("Already held by another player."));
+		return;
+	}
+
+	const EScrubbyHandSide OtherHand = (Hand == EScrubbyHandSide::Left) ? EScrubbyHandSide::Right : EScrubbyHandSide::Left;
+	const FScrubbyHandSyncState& OtherState = GetConstHandState(OtherHand);
+	if (!bAllowSamePlayerTwoHandGrab && OtherState.IsHolding() && OtherState.HeldActor.Get() == TargetActor)
+	{
+		Client_NotifyGrabRejected(Hand, TargetActor, TEXT("Already held in other hand."));
 		return;
 	}
 
 	// Release any previous hold on this hand first before acquiring the new target.
 	ReleaseHandOnServer(Hand);
 
-	const EScrubbyHandSide OtherHand = (Hand == EScrubbyHandSide::Left) ? EScrubbyHandSide::Right : EScrubbyHandSide::Left;
-	const FScrubbyHandSyncState& OtherState = GetConstHandState(OtherHand);
 	if (!OtherState.IsHolding() || OtherState.HeldActor.Get() != TargetActor)
 	{
 		PrimaryTwoHandHoldSide = Hand;
@@ -1667,9 +1947,9 @@ void UScrubbyGrabSyncComponent::SyncHeldActorPhysicsForHand(EScrubbyHandSide Han
 			{
 				if (!SavedPhysicsStates.Contains(WeakPrim))
 				{
-					// Grabbable physics items/tools (e.g. BP_CleaningTool) may already have Blueprint-disabled physics a frame early;
-					// guarantee the movable root always restores SimulatePhysics on final release.
-					const bool bShouldRestorePhysics = Prim->IsSimulatingPhysics() || (bHasGrabbableInterface && bIsMovableRoot);
+					// Grabbable actors (e.g. BP_Garbage or tools) may have Blueprint-disabled physics a frame early
+					// before RequestGrab arrives; guarantee a movable root always restores SimulatePhysics on release.
+					const bool bShouldRestorePhysics = Prim->IsSimulatingPhysics() || bIsMovableRoot;
 					SavedPhysicsStates.Add(WeakPrim, bShouldRestorePhysics);
 				}
 				if (Prim->IsSimulatingPhysics())
@@ -1689,7 +1969,7 @@ void UScrubbyGrabSyncComponent::SyncHeldActorPhysicsForHand(EScrubbyHandSide Han
 					}
 					Prim->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
 				}
-				else if (bHasGrabbableInterface && bIsMovableRoot && !SavedCollisionEnabledStates.Contains(WeakPrim))
+				else if (bIsMovableRoot && !SavedCollisionEnabledStates.Contains(WeakPrim))
 				{
 					SavedCollisionEnabledStates.Add(WeakPrim, ECollisionEnabled::QueryAndPhysics);
 				}
@@ -1764,6 +2044,11 @@ void UScrubbyGrabSyncComponent::RestorePhysicsForReleasedActor(AActor* ReleasedA
 	if (!IsValid(ReleasedActor))
 	{
 		return;
+	}
+
+	if (ReleasedActor->GetAttachParentActor() != nullptr)
+	{
+		ReleasedActor->DetachFromActor(FDetachmentTransformRules::KeepWorldTransform);
 	}
 
 	AActor* OwnerActor = GetOwner();
@@ -1850,6 +2135,7 @@ void UScrubbyGrabSyncComponent::RestorePhysicsForReleasedActor(AActor* ReleasedA
 			if (bWasSimulating && bDisableHeldActorPhysics)
 			{
 				Prim->SetSimulatePhysics(true);
+				Prim->WakeRigidBody();
 				if (bAuthority)
 				{
 					Prim->SetPhysicsLinearVelocity(CappedDropVelocity, false);
@@ -2176,6 +2462,51 @@ void UScrubbyGrabSyncComponent::UpdateServerPhysicsHandles()
 
 	UpdateSingleHand(EScrubbyHandSide::Left, RemoteAimState.bHasLeftTarget, FVector(RemoteAimState.LeftHandTarget), RemoteAimState.LeftHandRotation);
 	UpdateSingleHand(EScrubbyHandSide::Right, RemoteAimState.bHasRightTarget, FVector(RemoteAimState.RightHandTarget), RemoteAimState.RightHandRotation);
+}
+
+void UScrubbyGrabSyncComponent::ClampServerPhysicsDragVelocities()
+{
+	if (!HasOwnerAuthority())
+	{
+		return;
+	}
+
+	auto ClampSingleHand = [this](EScrubbyHandSide Hand)
+	{
+		const FScrubbyHandSyncState& HandState = GetConstHandState(Hand);
+		if (!HandState.IsHolding() || HandState.HoldMode != EScrubbyHoldMode::PhysicsDrag)
+		{
+			return;
+		}
+
+		UPhysicsHandleComponent* Handle = GetServerPhysicsHandle(Hand);
+		UPrimitiveComponent* GrabbedComp = Handle ? Handle->GetGrabbedComponent() : nullptr;
+		if (!IsValid(GrabbedComp) || !GrabbedComp->IsSimulatingPhysics(HandState.GrabBoneName))
+		{
+			return;
+		}
+
+		if (MaxPhysicsDragLinearSpeed > 0.0f)
+		{
+			const FVector CurLinVel = GrabbedComp->GetPhysicsLinearVelocity(HandState.GrabBoneName);
+			if (CurLinVel.SizeSquared() > FMath::Square(MaxPhysicsDragLinearSpeed))
+			{
+				GrabbedComp->SetPhysicsLinearVelocity(CurLinVel.GetSafeNormal() * MaxPhysicsDragLinearSpeed, false, HandState.GrabBoneName);
+			}
+		}
+
+		if (MaxPhysicsDragAngularSpeedDeg > 0.0f)
+		{
+			const FVector CurAngVelDeg = GrabbedComp->GetPhysicsAngularVelocityInDegrees(HandState.GrabBoneName);
+			if (CurAngVelDeg.SizeSquared() > FMath::Square(MaxPhysicsDragAngularSpeedDeg))
+			{
+				GrabbedComp->SetPhysicsAngularVelocityInDegrees(CurAngVelDeg.GetSafeNormal() * MaxPhysicsDragAngularSpeedDeg, false, HandState.GrabBoneName);
+			}
+		}
+	};
+
+	ClampSingleHand(EScrubbyHandSide::Left);
+	ClampSingleHand(EScrubbyHandSide::Right);
 }
 
 void UScrubbyGrabSyncComponent::UpdateServerDrivenHeldActors(float DeltaTime)
@@ -2534,7 +2865,9 @@ void UScrubbyGrabSyncComponent::UpdateServerHeldSwingImpacts(float DeltaTime)
 
 	UScrubbyGrabRegistrySubsystem* Registry = World->GetSubsystem<UScrubbyGrabRegistrySubsystem>();
 
-	const float DecayFactor = FMath::Exp(-DeltaTime / FMath::Max(SwingArcDecaySeconds, 0.03f));
+	const float SafeDeltaTime = FMath::Min(DeltaTime, MaxTickDeltaTime);
+	const bool bIsHitchFrame = (DeltaTime > MaxSwingValidDeltaTime);
+	const float DecayFactor = FMath::Exp(-SafeDeltaTime / FMath::Max(SwingArcDecaySeconds, 0.03f));
 	const FVector OwnerBodyVelocity = OwnerPawn->GetVelocity();
 	TSet<AActor*> SlowPushedThisFrame;
 
@@ -2629,9 +2962,20 @@ void UScrubbyGrabSyncComponent::UpdateServerHeldSwingImpacts(float DeltaTime)
 			}
 
 			const FVector DeltaSample = CurLoc - Sample.PrevLoc;
-			const FVector RawWorldVel = DeltaSample / DeltaTime;
+			if (bIsHitchFrame || DeltaSample.SizeSquared() > FMath::Square(MaxSwingStepDistance))
+			{
+				// Host hitch or packet teleport spike: re-anchor cleanly so latency snaps never trigger fake ghost/prop slingshots.
+				Sample.PrevLoc = CurLoc;
+				Sample.SmoothedRelVel = FVector::ZeroVector;
+				Sample.SmoothedWorldVel = FVector::ZeroVector;
+				Sample.LastRelDir = FVector::ZeroVector;
+				Sample.AccumulatedRelArc = 0.0f;
+				continue;
+			}
+
+			const FVector RawWorldVel = DeltaSample / SafeDeltaTime;
 			const FVector RawRelVel = RawWorldVel - OwnerBodyVelocity;
-			const FVector RelStep = RawRelVel * DeltaTime;
+			const FVector RelStep = RawRelVel * SafeDeltaTime;
 			const float RelStepDist = RelStep.Size();
 
 			// Dampen accumulated arc whenever swing direction reverses so micro-jitter never passes MinSwingArcDistance.
@@ -2646,8 +2990,8 @@ void UScrubbyGrabSyncComponent::UpdateServerHeldSwingImpacts(float DeltaTime)
 			}
 
 			Sample.AccumulatedRelArc = (Sample.AccumulatedRelArc * DecayFactor) + RelStepDist;
-			Sample.SmoothedRelVel = FMath::VInterpTo(Sample.SmoothedRelVel, RawRelVel, DeltaTime, 16.0f);
-			Sample.SmoothedWorldVel = FMath::VInterpTo(Sample.SmoothedWorldVel, RawWorldVel, DeltaTime, 14.0f);
+			Sample.SmoothedRelVel = FMath::VInterpTo(Sample.SmoothedRelVel, RawRelVel, SafeDeltaTime, 16.0f);
+			Sample.SmoothedWorldVel = FMath::VInterpTo(Sample.SmoothedWorldVel, RawWorldVel, SafeDeltaTime, 14.0f);
 
 			const FVector SwingVelocity = Sample.SmoothedRelVel;
 			const float SwingSpeed = SwingVelocity.Size();
@@ -2837,7 +3181,7 @@ void UScrubbyGrabSyncComponent::UpdateServerHeldSwingImpacts(float DeltaTime)
 						const float CurAlong = FVector::DotProduct(FVector(CurVel.X, CurVel.Y, 0.0f), PokeDir);
 						if (CurAlong < TargetPropSpeed)
 						{
-							const float NextAlong = FMath::FInterpTo(CurAlong, TargetPropSpeed, DeltaTime, 12.0f);
+							const float NextAlong = FMath::FInterpTo(CurAlong, TargetPropSpeed, SafeDeltaTime, 12.0f);
 							const float DeltaVel = NextAlong - CurAlong;
 							HitComp->WakeRigidBody(BoneName);
 							HitComp->AddImpulseAtLocation(PokeDir * DeltaVel * Mass, ImpactLoc, BoneName);

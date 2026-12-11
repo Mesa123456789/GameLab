@@ -131,6 +131,25 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "ScrubbyBoo|Grab")
 	void RequestSetReaching(EScrubbyHandSide Hand, bool bReaching);
 
+	/**
+	 * Owning client / Blueprint entry point for a timed empty-air reach pulse (used in Toggle Grab mode).
+	 * Extends the hand toward the cursor and automatically retracts after Duration if nothing was grabbed.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "ScrubbyBoo|Grab")
+	void TriggerEmptyReachPulse(EScrubbyHandSide Hand, float Duration = -1.0f);
+
+	/**
+	 * Computes live first-person visual reach endpoints and smooth extension alpha (0..1) for a hidden-body FPS hand or grab beam.
+	 * Returns true while the hand is actively extending, reaching, or holding an actor.
+	 */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|Grab")
+	bool GetLocalReachVisualState(
+		EScrubbyHandSide Hand,
+		FVector& OutWorldStart,
+		FVector& OutWorldEnd,
+		float& OutExtendAlpha,
+		bool& bOutIsHolding) const;
+
 	/** Owning client / Blueprint entry point to update primary scrub/use input (e.g., holding F). */
 	UFUNCTION(BlueprintCallable, Category = "ScrubbyBoo|Grab")
 	void RequestSetScrubInput(bool bScrubHeld);
@@ -238,6 +257,10 @@ protected:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab")
 	bool bDefaultAllowMultiPlayerGrab = false;
 
+	/** When false, prevents the same player's Left and Right hands from grabbing the same actor simultaneously. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab")
+	bool bAllowSamePlayerTwoHandGrab = false;
+
 	/** When true, the server drives the world transform of actors held in GenericCameraHold or ToolGrip modes so movement replicates to all players. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab")
 	bool bDriveHeldActorTransformOnServer = true;
@@ -338,6 +361,30 @@ protected:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab", meta = (ClampMin = "0.02", ClampMax = "0.5"))
 	float SlowPushIntervalSeconds = 0.06f;
 
+	/** Distance (cm) in front of the local camera that an empty hand stretches when reaching toward the cursor. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab|Reach", meta = (ClampMin = "40.0", ClampMax = "300.0"))
+	float EmptyReachDistance = 135.0f;
+
+	/** Lateral offset (cm) from camera center for left (-) and right (+) visual reach start/end points. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab|Reach", meta = (ClampMin = "0.0", ClampMax = "80.0"))
+	float EmptyReachSideOffset = 18.0f;
+
+	/** Vertical offset (cm) from camera center so the reaching hand/beam stays below the crosshair dot. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab|Reach", meta = (ClampMin = "-80.0", ClampMax = "40.0"))
+	float EmptyReachVerticalOffset = -12.0f;
+
+	/** Smooth extension/retraction speed for GetLocalReachVisualState OutExtendAlpha. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab|Reach", meta = (ClampMin = "1.0", ClampMax = "40.0"))
+	float EmptyReachInterpSpeed = 14.0f;
+
+	/** Default pulse duration (seconds) when clicking empty air in Toggle Grab mode. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab|Reach", meta = (ClampMin = "0.08", ClampMax = "2.0"))
+	float DefaultEmptyReachPulseDuration = 0.35f;
+
+	/** When true, automatically submits camera-ray IK targets while reaching empty air so teammates see 3P arms stretch. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab|Reach")
+	bool bAutoSubmitEmptyReachTargets = true;
+
 	/** Gentle horizontal nudge speed (cm/s) applied to characters when slowly pushing them with a held tool or shaft. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab", meta = (ClampMin = "0.0", ClampMax = "350.0"))
 	float SlowPushCharacterSpeed = 165.0f;
@@ -385,6 +432,26 @@ protected:
 	/** Extra pullback clearance (cm) kept between a held item and another player's capsule. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab", meta = (ClampMin = "0.0", ClampMax = "40.0"))
 	float HeldPawnPullbackMargin = 10.0f;
+
+	/** Maximum per-frame DeltaTime (seconds) used for interpolation and held-actor updates during host/client hitches. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab", meta = (ClampMin = "0.016", ClampMax = "0.2"))
+	float MaxTickDeltaTime = 0.05f;
+
+	/** Maximum linear speed (cm/s; 0 disables) on server-side PhysicsDrag bodies, sized to allow swinging while stopping lag explosions. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab", meta = (ClampMin = "0.0", ClampMax = "5000.0"))
+	float MaxPhysicsDragLinearSpeed = 2200.0f;
+
+	/** Maximum angular speed (deg/s; 0 disables) on server-side PhysicsDrag bodies. Disabled by default so bin spinning/swinging never glitches. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab", meta = (ClampMin = "0.0", ClampMax = "2000.0"))
+	float MaxPhysicsDragAngularSpeedDeg = 0.0f;
+
+	/** Server frames exceeding this duration (seconds) skip swing bonk detection and re-anchor held tool samples cleanly. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab", meta = (ClampMin = "0.033", ClampMax = "0.25"))
+	float MaxSwingValidDeltaTime = 0.1f;
+
+	/** Single-tick held-tool sample displacement (cm) above this threshold is treated as a teleport/lag snap rather than a swing. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Grab", meta = (ClampMin = "40.0", ClampMax = "400.0"))
+	float MaxSwingStepDistance = 120.0f;
 
 	/** Replicated state for the player's left hand. */
 	UPROPERTY(ReplicatedUsing = OnRep_LeftHandState, BlueprintReadOnly, Category = "ScrubbyBoo|Grab")
@@ -467,6 +534,7 @@ private:
 	UPhysicsHandleComponent* GetServerPhysicsHandle(EScrubbyHandSide Hand) const;
 	void ReleaseServerPhysicsHandle(EScrubbyHandSide Hand);
 	void UpdateServerPhysicsHandles();
+	void ClampServerPhysicsDragVelocities();
 	void UpdateServerDrivenHeldActors(float DeltaTime);
 	void AutoSubmitClientHeldActorTransforms();
 	void SyncHostHeldActorTransformsToRemoteAim();
@@ -476,6 +544,9 @@ private:
 	void ResetSwingTrackingForHand(EScrubbyHandSide Hand);
 	static FVector ComputeHeldSwingTipLocation(AActor* HeldActor, const APawn* OwnerPawn);
 	void NotifyHeldToolsScrubInput(bool bScrubHeld) const;
+	void HandleEmptyReachPulseExpired(EScrubbyHandSide Hand);
+	void UpdateLocalEmptyReachAndVisuals(float DeltaTime);
+	bool ComputeCameraReachEndpoints(EScrubbyHandSide Hand, FVector& OutStart, FVector& OutEnd, FRotator& OutAimRot, float& OutAimPitch) const;
 
 	UPROPERTY(Transient)
 	TObjectPtr<UPhysicsHandleComponent> ServerLeftPhysicsHandle = nullptr;
@@ -555,4 +626,15 @@ private:
 	FScrubbyLocalAntiClipState LocalClipLeft;
 	FScrubbyLocalAntiClipState LocalClipRight;
 	TArray<FScrubbyDeferredPawnRestore> DeferredPawnRestores;
+
+	FTimerHandle LeftReachPulseTimerHandle;
+	FTimerHandle RightReachPulseTimerHandle;
+	bool bLocalEmptyReachLeft = false;
+	bool bLocalEmptyReachRight = false;
+	float LeftLocalReachAlpha = 0.0f;
+	float RightLocalReachAlpha = 0.0f;
+	FVector CachedLeftReachStart = FVector::ZeroVector;
+	FVector CachedLeftReachEnd = FVector::ZeroVector;
+	FVector CachedRightReachStart = FVector::ZeroVector;
+	FVector CachedRightReachEnd = FVector::ZeroVector;
 };
