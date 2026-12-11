@@ -199,6 +199,9 @@ protected:
 	TObjectPtr<UComboBoxString> Combo_CrouchMode = nullptr;
 
 	UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional), Category = "ScrubbyBoo|Settings")
+	TObjectPtr<UComboBoxString> Combo_GrabMode = nullptr;
+
+	UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional), Category = "ScrubbyBoo|Settings")
 	TObjectPtr<USlider> Slider_CameraBob = nullptr;
 
 	UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional), Category = "ScrubbyBoo|Settings")
@@ -331,6 +334,7 @@ private:
 	UFUNCTION() void HandleInvertYChanged(bool bIsChecked);
 	UFUNCTION() void HandleSprintModeChanged(FString SelectedItem, ESelectInfo::Type SelectionType);
 	UFUNCTION() void HandleCrouchModeChanged(FString SelectedItem, ESelectInfo::Type SelectionType);
+	UFUNCTION() void HandleGrabModeChanged(FString SelectedItem, ESelectInfo::Type SelectionType);
 	UFUNCTION() void HandleCameraBobChanged(float Value);
 	UFUNCTION() void HandleShowFPSChanged(bool bIsChecked);
 	UFUNCTION() void HandleResetKeyBindingsClicked();

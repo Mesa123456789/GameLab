@@ -54,6 +54,8 @@ void UScrubbySettingsSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	{
 		PostWorldInitHandle = FWorldDelegates::OnPostWorldInitialization.AddUObject(
 			this, &UScrubbySettingsSubsystem::HandlePostWorldInitialization);
+		WorldBeginTearDownHandle = FWorldDelegates::OnWorldBeginTearDown.AddUObject(
+			this, &UScrubbySettingsSubsystem::HandleWorldBeginTearDown);
 		RegisterConsoleCommands();
 	}
 
@@ -73,6 +75,12 @@ void UScrubbySettingsSubsystem::Deinitialize()
 	{
 		FWorldDelegates::OnPostWorldInitialization.Remove(PostWorldInitHandle);
 		PostWorldInitHandle.Reset();
+	}
+
+	if (WorldBeginTearDownHandle.IsValid())
+	{
+		FWorldDelegates::OnWorldBeginTearDown.Remove(WorldBeginTearDownHandle);
+		WorldBeginTearDownHandle.Reset();
 	}
 
 	Super::Deinitialize();
@@ -546,7 +554,7 @@ void UScrubbySettingsSubsystem::ApplyAudioSettings(UObject* WorldContextObject)
 	ApplyUnfocusedAudioRule();
 
 	UWorld* TargetWorld = ResolveTargetWorld(WorldContextObject);
-	if (!TargetWorld)
+	if (!TargetWorld || TargetWorld->bIsTearingDown || !TargetWorld->IsGameWorld() || TargetWorld->GetAudioDeviceRaw() == nullptr)
 	{
 		return;
 	}
@@ -646,6 +654,19 @@ void UScrubbySettingsSubsystem::SetCrouchMode(EScrubbyInputToggleMode NewMode)
 	}
 
 	ControlsSettings.CrouchMode = NewMode;
+	SaveCustomSettingsToIni();
+	OnControlsSettingsChanged.Broadcast(ControlsSettings);
+	OnSettingsChanged.Broadcast();
+}
+
+void UScrubbySettingsSubsystem::SetGrabMode(EScrubbyInputToggleMode NewMode)
+{
+	if (ControlsSettings.GrabMode == NewMode)
+	{
+		return;
+	}
+
+	ControlsSettings.GrabMode = NewMode;
 	SaveCustomSettingsToIni();
 	OnControlsSettingsChanged.Broadcast(ControlsSettings);
 	OnSettingsChanged.Broadcast();
@@ -1103,6 +1124,121 @@ TArray<FScrubbyKeyBindingEntry> UScrubbySettingsSubsystem::GetRemappableKeyBindi
 	return Entries;
 }
 
+FKey UScrubbySettingsSubsystem::GetCurrentKeyForMapping(
+	APlayerController* PlayerController,
+	FName MappingName,
+	EPlayerMappableKeySlot Slot) const
+{
+	if (MappingName.IsNone())
+	{
+		return EKeys::Invalid;
+	}
+
+	const UEnhancedInputUserSettings* InputSettings = GetEnhancedInputUserSettings(PlayerController);
+	const UEnhancedPlayerMappableKeyProfile* Profile = InputSettings ? InputSettings->GetActiveKeyProfile() : nullptr;
+	if (!Profile)
+	{
+		return EKeys::Invalid;
+	}
+
+	const FKeyMappingRow* Row = Profile->GetPlayerMappingRows().Find(MappingName);
+	if (!Row)
+	{
+		return EKeys::Invalid;
+	}
+
+	FKey FallbackKey = EKeys::Invalid;
+	for (const FPlayerKeyMapping& Mapping : Row->Mappings)
+	{
+		if (!Mapping.IsValid())
+		{
+			continue;
+		}
+
+		if (Mapping.GetSlot() == Slot)
+		{
+			return Mapping.GetCurrentKey();
+		}
+
+		if (!FallbackKey.IsValid())
+		{
+			FallbackKey = Mapping.GetCurrentKey();
+		}
+	}
+
+	return FallbackKey;
+}
+
+FText UScrubbySettingsSubsystem::GetKeyDisplayText(
+	APlayerController* PlayerController,
+	FName MappingName,
+	EPlayerMappableKeySlot Slot,
+	bool bUseShortLabels) const
+{
+	return FormatKeyDisplayText(GetCurrentKeyForMapping(PlayerController, MappingName, Slot), bUseShortLabels);
+}
+
+FText UScrubbySettingsSubsystem::FormatKeyDisplayText(FKey Key, bool bUseShortLabels)
+{
+	if (!Key.IsValid())
+	{
+		return NSLOCTEXT("ScrubbySettings", "UnboundKey", "Unbound");
+	}
+
+	if (bUseShortLabels)
+	{
+		static const TMap<FKey, const TCHAR*> ShortLabels = {
+			{ EKeys::LeftMouseButton,   TEXT("LMB") },
+			{ EKeys::RightMouseButton,  TEXT("RMB") },
+			{ EKeys::MiddleMouseButton, TEXT("MMB") },
+			{ EKeys::ThumbMouseButton,  TEXT("MB4") },
+			{ EKeys::ThumbMouseButton2, TEXT("MB5") },
+			{ EKeys::LeftShift,         TEXT("Shift") },
+			{ EKeys::RightShift,        TEXT("R-Shift") },
+			{ EKeys::LeftControl,       TEXT("Ctrl") },
+			{ EKeys::RightControl,      TEXT("R-Ctrl") },
+			{ EKeys::LeftAlt,           TEXT("Alt") },
+			{ EKeys::RightAlt,          TEXT("R-Alt") },
+			{ EKeys::SpaceBar,          TEXT("Space") },
+			{ EKeys::Escape,            TEXT("Esc") },
+			{ EKeys::BackSpace,         TEXT("Backspace") },
+			{ EKeys::Tab,               TEXT("Tab") },
+			{ EKeys::CapsLock,          TEXT("Caps") },
+			{ EKeys::Enter,             TEXT("Enter") }
+		};
+
+		if (const TCHAR* const* FoundLabel = ShortLabels.Find(Key))
+		{
+			return FText::FromString(*FoundLabel);
+		}
+	}
+
+	return Key.GetDisplayName(false);
+}
+
+TArray<FScrubbyKeyBindingEntry> UScrubbySettingsSubsystem::FindConflictingKeyBindings(
+	APlayerController* PlayerController,
+	FName MappingName,
+	FKey CandidateKey) const
+{
+	TArray<FScrubbyKeyBindingEntry> Conflicts;
+	if (!CandidateKey.IsValid())
+	{
+		return Conflicts;
+	}
+
+	const TArray<FScrubbyKeyBindingEntry> AllBindings = GetRemappableKeyBindings(PlayerController);
+	for (const FScrubbyKeyBindingEntry& Entry : AllBindings)
+	{
+		if (Entry.MappingName != MappingName && Entry.CurrentKey == CandidateKey)
+		{
+			Conflicts.Add(Entry);
+		}
+	}
+
+	return Conflicts;
+}
+
 bool UScrubbySettingsSubsystem::RemapKeyBinding(
 	APlayerController* PlayerController,
 	FName MappingName,
@@ -1119,6 +1255,9 @@ bool UScrubbySettingsSubsystem::RemapKeyBinding(
 		return false;
 	}
 
+	const FKey PreviousKey = GetCurrentKeyForMapping(PlayerController, MappingName, Slot);
+	const TArray<FScrubbyKeyBindingEntry> Conflicts = FindConflictingKeyBindings(PlayerController, MappingName, NewKey);
+
 	FMapPlayerKeyArgs Args;
 	Args.MappingName = MappingName;
 	Args.Slot = Slot;
@@ -1132,6 +1271,27 @@ bool UScrubbySettingsSubsystem::RemapKeyBinding(
 	{
 		OutFailureReason = FailureTags.ToStringSimple();
 		return false;
+	}
+
+	// Auto-swap any conflicting bindings back to the previous key so no action is left unbound.
+	if (PreviousKey.IsValid() && PreviousKey != NewKey)
+	{
+		for (const FScrubbyKeyBindingEntry& Conflict : Conflicts)
+		{
+			FMapPlayerKeyArgs SwapArgs;
+			SwapArgs.MappingName = Conflict.MappingName;
+			SwapArgs.Slot = Conflict.Slot;
+			SwapArgs.NewKey = PreviousKey;
+			SwapArgs.bCreateMatchingSlotIfNeeded = true;
+
+			FGameplayTagContainer SwapFailureTags;
+			InputSettings->MapPlayerKey(SwapArgs, SwapFailureTags);
+			if (!SwapFailureTags.IsEmpty())
+			{
+				UE_LOG(LogScrubbySettings, Warning, TEXT("Could not auto-swap conflicting binding '%s': %s"),
+					*Conflict.MappingName.ToString(), *SwapFailureTags.ToStringSimple());
+			}
+		}
 	}
 
 	InputSettings->ApplySettings();
@@ -1336,11 +1496,13 @@ void UScrubbySettingsSubsystem::LoadFromEngineAndIni()
 	ControlsSettings = FScrubbyControlsSettings();
 	int32 SprintModeInt = static_cast<int32>(ControlsSettings.SprintMode);
 	int32 CrouchModeInt = static_cast<int32>(ControlsSettings.CrouchMode);
+	int32 GrabModeInt = static_cast<int32>(ControlsSettings.GrabMode);
 	GConfig->GetFloat(ScrubbySettingsIni::Section, TEXT("MouseSensitivity"), ControlsSettings.MouseSensitivity, GGameUserSettingsIni);
 	GConfig->GetBool(ScrubbySettingsIni::Section, TEXT("bInvertMouseY"), ControlsSettings.bInvertMouseY, GGameUserSettingsIni);
 	GConfig->GetBool(ScrubbySettingsIni::Section, TEXT("bInvertMouseX"), ControlsSettings.bInvertMouseX, GGameUserSettingsIni);
 	GConfig->GetInt(ScrubbySettingsIni::Section, TEXT("SprintMode"), SprintModeInt, GGameUserSettingsIni);
 	GConfig->GetInt(ScrubbySettingsIni::Section, TEXT("CrouchMode"), CrouchModeInt, GGameUserSettingsIni);
+	GConfig->GetInt(ScrubbySettingsIni::Section, TEXT("GrabMode"), GrabModeInt, GGameUserSettingsIni);
 	GConfig->GetFloat(ScrubbySettingsIni::Section, TEXT("CameraBobScale"), ControlsSettings.CameraBobScale, GGameUserSettingsIni);
 	GConfig->GetBool(ScrubbySettingsIni::Section, TEXT("bShowFpsCounter"), ControlsSettings.bShowFpsCounter, GGameUserSettingsIni);
 	ControlsSettings.MouseSensitivity = FMath::Clamp(ControlsSettings.MouseSensitivity, 0.1f, 3.0f);
@@ -1350,6 +1512,9 @@ void UScrubbySettingsSubsystem::LoadFromEngineAndIni()
 	ControlsSettings.CrouchMode = (CrouchModeInt == static_cast<int32>(EScrubbyInputToggleMode::Hold))
 		? EScrubbyInputToggleMode::Hold
 		: EScrubbyInputToggleMode::Toggle;
+	ControlsSettings.GrabMode = (GrabModeInt == static_cast<int32>(EScrubbyInputToggleMode::Toggle))
+		? EScrubbyInputToggleMode::Toggle
+		: EScrubbyInputToggleMode::Hold;
 	ControlsSettings.CameraBobScale = FMath::Clamp(ControlsSettings.CameraBobScale, 0.0f, 1.0f);
 
 	AccessibilitySettings = FScrubbyAccessibilitySettings();
@@ -1392,6 +1557,7 @@ void UScrubbySettingsSubsystem::SaveCustomSettingsToIni() const
 	GConfig->SetBool(ScrubbySettingsIni::Section, TEXT("bInvertMouseX"), ControlsSettings.bInvertMouseX, GGameUserSettingsIni);
 	GConfig->SetInt(ScrubbySettingsIni::Section, TEXT("SprintMode"), static_cast<int32>(ControlsSettings.SprintMode), GGameUserSettingsIni);
 	GConfig->SetInt(ScrubbySettingsIni::Section, TEXT("CrouchMode"), static_cast<int32>(ControlsSettings.CrouchMode), GGameUserSettingsIni);
+	GConfig->SetInt(ScrubbySettingsIni::Section, TEXT("GrabMode"), static_cast<int32>(ControlsSettings.GrabMode), GGameUserSettingsIni);
 	GConfig->SetFloat(ScrubbySettingsIni::Section, TEXT("CameraBobScale"), ControlsSettings.CameraBobScale, GGameUserSettingsIni);
 	GConfig->SetBool(ScrubbySettingsIni::Section, TEXT("bShowFpsCounter"), ControlsSettings.bShowFpsCounter, GGameUserSettingsIni);
 
@@ -1551,7 +1717,7 @@ void UScrubbySettingsSubsystem::RecomputeOverallQualityPreset()
 
 void UScrubbySettingsSubsystem::HandlePostWorldInitialization(UWorld* World, const UWorld::InitializationValues IVS)
 {
-	if (!World || !World->IsGameWorld())
+	if (!World || !World->IsGameWorld() || World->bIsTearingDown || World->IsInSeamlessTravel())
 	{
 		return;
 	}
@@ -1563,6 +1729,22 @@ void UScrubbySettingsSubsystem::HandlePostWorldInitialization(UWorld* World, con
 	}
 
 	ApplyAudioSettings(World);
+}
+
+void UScrubbySettingsSubsystem::HandleWorldBeginTearDown(UWorld* World)
+{
+	if (!World || !World->IsGameWorld() || World->GetAudioDeviceRaw() == nullptr)
+	{
+		return;
+	}
+
+	const UGameInstance* OwnGI = GetGameInstance();
+	if (OwnGI && World->GetGameInstance() != OwnGI)
+	{
+		return;
+	}
+
+	UGameplayStatics::ClearSoundMixModifiers(World);
 }
 
 UWorld* UScrubbySettingsSubsystem::ResolveTargetWorld(UObject* WorldContextObject) const
@@ -1737,12 +1919,13 @@ void UScrubbySettingsSubsystem::HandleConsoleDump(const TArray<FString>& Args)
 		AudioSettings.bMuteWhenUnfocused ? 1 : 0);
 
 	UE_LOG(LogScrubbySettings, Log,
-		TEXT("[Controls] Sens=%.2f InvertX=%d InvertY=%d Sprint=%d Crouch=%d Bob=%.2f ShowFPS=%d"),
+		TEXT("[Controls] Sens=%.2f InvertX=%d InvertY=%d Sprint=%d Crouch=%d Grab=%d Bob=%.2f ShowFPS=%d"),
 		ControlsSettings.MouseSensitivity,
 		ControlsSettings.bInvertMouseX ? 1 : 0,
 		ControlsSettings.bInvertMouseY ? 1 : 0,
 		static_cast<int32>(ControlsSettings.SprintMode),
 		static_cast<int32>(ControlsSettings.CrouchMode),
+		static_cast<int32>(ControlsSettings.GrabMode),
 		ControlsSettings.CameraBobScale,
 		ControlsSettings.bShowFpsCounter ? 1 : 0);
 

@@ -247,6 +247,10 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "ScrubbyBoo|Settings")
 	void SetCrouchMode(EScrubbyInputToggleMode NewMode);
 
+	/** Sets Grab Hold vs Toggle preference and saves. */
+	UFUNCTION(BlueprintCallable, Category = "ScrubbyBoo|Settings")
+	void SetGrabMode(EScrubbyInputToggleMode NewMode);
+
 	/** Sets head-bob intensity scale (0.0 - 1.0) and saves. */
 	UFUNCTION(BlueprintCallable, Category = "ScrubbyBoo|Settings")
 	void SetCameraBobScale(float NewScale);
@@ -409,7 +413,33 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "ScrubbyBoo|Settings")
 	TArray<FScrubbyKeyBindingEntry> GetRemappableKeyBindings(APlayerController* PlayerController) const;
 
-	/** Rebinds a player-mappable key slot and saves Enhanced Input user settings. */
+	/** Returns the currently bound FKey for a player-mappable MappingName and Slot (or Invalid if not found). */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|Settings")
+	FKey GetCurrentKeyForMapping(
+		APlayerController* PlayerController,
+		FName MappingName,
+		EPlayerMappableKeySlot Slot = EPlayerMappableKeySlot::First) const;
+
+	/** Returns a HUD-friendly localized display label for MappingName (e.g., "LMB", "Shift", "E"). */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|Settings")
+	FText GetKeyDisplayText(
+		APlayerController* PlayerController,
+		FName MappingName,
+		EPlayerMappableKeySlot Slot = EPlayerMappableKeySlot::First,
+		bool bUseShortLabels = true) const;
+
+	/** Formats any FKey into a compact HUD label (when bUseShortLabels is true) or Unreal's full key display name. */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|Settings")
+	static FText FormatKeyDisplayText(FKey Key, bool bUseShortLabels = true);
+
+	/** Returns any other player-mappable key bindings currently using CandidateKey. */
+	UFUNCTION(BlueprintCallable, Category = "ScrubbyBoo|Settings")
+	TArray<FScrubbyKeyBindingEntry> FindConflictingKeyBindings(
+		APlayerController* PlayerController,
+		FName MappingName,
+		FKey CandidateKey) const;
+
+	/** Rebinds a player-mappable key slot (auto-swapping conflicting bindings) and saves Enhanced Input user settings. */
 	UFUNCTION(BlueprintCallable, Category = "ScrubbyBoo|Settings")
 	bool RemapKeyBinding(
 		APlayerController* PlayerController,
@@ -472,6 +502,7 @@ private:
 	void RecomputeOverallQualityPreset();
 
 	void HandlePostWorldInitialization(UWorld* World, const UWorld::InitializationValues IVS);
+	void HandleWorldBeginTearDown(UWorld* World);
 
 	UWorld* ResolveTargetWorld(UObject* WorldContextObject) const;
 	UScrubbyVoiceChatSubsystem* GetVoiceChatSubsystem() const;
@@ -522,6 +553,7 @@ private:
 	TObjectPtr<USoundClass> OverrideVoiceSoundClass = nullptr;
 
 	FDelegateHandle PostWorldInitHandle;
+	FDelegateHandle WorldBeginTearDownHandle;
 	IConsoleObject* DumpConsoleCmd = nullptr;
 	IConsoleObject* ResetConsoleCmd = nullptr;
 };

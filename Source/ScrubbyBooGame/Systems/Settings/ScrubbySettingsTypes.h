@@ -239,6 +239,10 @@ struct SCRUBBYBOOGAME_API FScrubbyControlsSettings
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ScrubbyBoo|Settings")
 	EScrubbyInputToggleMode CrouchMode = EScrubbyInputToggleMode::Toggle;
 
+	/** Hold or Toggle activation mode for Grab (Left/Right hands; defaults to Hold). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ScrubbyBoo|Settings")
+	EScrubbyInputToggleMode GrabMode = EScrubbyInputToggleMode::Hold;
+
 	/** Head-bob intensity multiplier for Blueprint camera bob curves (0.0 - 1.0). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ScrubbyBoo|Settings", meta = (ClampMin = "0.0", ClampMax = "1.0"))
 	float CameraBobScale = 1.0f;

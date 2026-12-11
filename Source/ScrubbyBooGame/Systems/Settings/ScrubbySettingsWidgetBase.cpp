@@ -260,6 +260,7 @@ void UScrubbySettingsWidgetBase::RefreshAllSettingsUI()
 	if (Check_InvertY) { Check_InvertY->SetIsChecked(Controls.bInvertMouseY); }
 	if (Combo_SprintMode) { Combo_SprintMode->SetSelectedIndex(static_cast<int32>(Controls.SprintMode)); }
 	if (Combo_CrouchMode) { Combo_CrouchMode->SetSelectedIndex(static_cast<int32>(Controls.CrouchMode)); }
+	if (Combo_GrabMode) { Combo_GrabMode->SetSelectedIndex(static_cast<int32>(Controls.GrabMode)); }
 	if (Slider_CameraBob) { Slider_CameraBob->SetValue(Controls.CameraBobScale); }
 	if (Check_ShowFPS) { Check_ShowFPS->SetIsChecked(Controls.bShowFpsCounter); }
 
@@ -376,6 +377,7 @@ void UScrubbySettingsWidgetBase::PopulateDropdownOptions()
 	};
 	ScrubbySettingsUIHelpers::SetComboOptions(Combo_SprintMode, HoldToggleOptions);
 	ScrubbySettingsUIHelpers::SetComboOptions(Combo_CrouchMode, HoldToggleOptions);
+	ScrubbySettingsUIHelpers::SetComboOptions(Combo_GrabMode, HoldToggleOptions);
 
 	ScrubbySettingsUIHelpers::SetComboOptions(Combo_VoiceMode, {
 		LOCTEXT("VoiceMode_OpenMic", "Open Mic"),
@@ -488,6 +490,7 @@ void UScrubbySettingsWidgetBase::BindWidgetEvents()
 	if (Check_InvertY) { Check_InvertY->OnCheckStateChanged.AddUniqueDynamic(this, &UScrubbySettingsWidgetBase::HandleInvertYChanged); }
 	if (Combo_SprintMode) { Combo_SprintMode->OnSelectionChanged.AddUniqueDynamic(this, &UScrubbySettingsWidgetBase::HandleSprintModeChanged); }
 	if (Combo_CrouchMode) { Combo_CrouchMode->OnSelectionChanged.AddUniqueDynamic(this, &UScrubbySettingsWidgetBase::HandleCrouchModeChanged); }
+	if (Combo_GrabMode) { Combo_GrabMode->OnSelectionChanged.AddUniqueDynamic(this, &UScrubbySettingsWidgetBase::HandleGrabModeChanged); }
 	if (Slider_CameraBob) { Slider_CameraBob->OnValueChanged.AddUniqueDynamic(this, &UScrubbySettingsWidgetBase::HandleCameraBobChanged); }
 	if (Check_ShowFPS) { Check_ShowFPS->OnCheckStateChanged.AddUniqueDynamic(this, &UScrubbySettingsWidgetBase::HandleShowFPSChanged); }
 	if (Btn_ResetKeyBindings) { Btn_ResetKeyBindings->OnClicked.AddUniqueDynamic(this, &UScrubbySettingsWidgetBase::HandleResetKeyBindingsClicked); }
@@ -890,6 +893,17 @@ void UScrubbySettingsWidgetBase::HandleCrouchModeChanged(FString SelectedItem, E
 		TGuardValue<bool> SelfGuard(bIsApplyingSelfChange, true);
 		const int32 Idx = FMath::Clamp(Combo_CrouchMode->GetSelectedIndex(), 0, 1);
 		SettingsSub->SetCrouchMode(static_cast<EScrubbyInputToggleMode>(Idx));
+	}
+}
+
+void UScrubbySettingsWidgetBase::HandleGrabModeChanged(FString SelectedItem, ESelectInfo::Type SelectionType)
+{
+	if (bIsRefreshingUI || !Combo_GrabMode) { return; }
+	if (UScrubbySettingsSubsystem* SettingsSub = GetSettingsSubsystem())
+	{
+		TGuardValue<bool> SelfGuard(bIsApplyingSelfChange, true);
+		const int32 Idx = FMath::Clamp(Combo_GrabMode->GetSelectedIndex(), 0, 1);
+		SettingsSub->SetGrabMode(static_cast<EScrubbyInputToggleMode>(Idx));
 	}
 }
 
