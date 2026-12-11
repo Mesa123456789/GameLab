@@ -44,13 +44,7 @@ public class ScrubbyBooGame : ModuleRules
 		}
 
 		PublicIncludePaths.AddRange(new string[] {
-			"ScrubbyBooGame",
-			"ScrubbyBooGame/Variant_Horror",
-			"ScrubbyBooGame/Variant_Horror/UI",
-			"ScrubbyBooGame/Variant_Shooter",
-			"ScrubbyBooGame/Variant_Shooter/AI",
-			"ScrubbyBooGame/Variant_Shooter/UI",
-			"ScrubbyBooGame/Variant_Shooter/Weapons"
+			"ScrubbyBooGame"
 		});
 
 		// Uncomment if you are using Slate UI
