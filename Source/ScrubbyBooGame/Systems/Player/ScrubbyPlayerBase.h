@@ -281,6 +281,7 @@ private:
 	void UpdateRagdollClientSync(float DeltaTime);
 	void UpdateRagdollRecovery(float DeltaTime);
 	void FinishRagdollRecovery();
+	void UpdateRagdollTickEnabled();
 
 	UFUNCTION()
 	void HandleLocalPlayerReady(APlayerController* LocalController);

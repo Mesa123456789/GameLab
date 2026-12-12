@@ -85,6 +85,9 @@ public:
 	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|Cleaning", meta = (WorldContext = "WorldContextObject"))
 	static UScrubbyCleaningProgressComponent* FindInWorld(const UObject* WorldContextObject);
 
+	/** C++ fast access to all currently registered cleanables without scanning the world. */
+	const TSet<TWeakObjectPtr<UScrubbyCleanableComponent>>& GetRegisteredCleanables() const { return RegisteredCleanables; }
+
 protected:
 	/** If true, Server automatically scans the level at BeginPlay for all cleanables. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Cleaning")

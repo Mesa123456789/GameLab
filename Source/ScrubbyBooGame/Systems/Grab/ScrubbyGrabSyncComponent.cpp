@@ -9,8 +9,10 @@
 #include "GameFramework/Actor.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/GameStateBase.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
+#include "GameFramework/PlayerState.h"
 #include "Net/UnrealNetwork.h"
 #include "Perception/AISense_Hearing.h"
 #include "PhysicsEngine/PhysicsHandleComponent.h"
@@ -20,50 +22,90 @@
 #include "Systems/Grab/ScrubbyGrabRegistrySubsystem.h"
 #include "Systems/Player/ScrubbyPlayerBase.h"
 
+DECLARE_CYCLE_STAT(TEXT("GrabSync Tick"), STAT_ScrubbyGrabSyncTick, STATGROUP_ScrubbyBoo);
+DECLARE_CYCLE_STAT(TEXT("GrabSync SwingImpacts"), STAT_ScrubbyGrabSwingImpacts, STATGROUP_ScrubbyBoo);
+
 namespace
 {
-	FVector ComputeActorTipWorldLocation(AActor* HeldActor, const APawn* OwnerPawn)
+	void RefreshHeldGeometryCacheIfNeeded(const AActor* HeldActor, FScrubbyHeldGeometryCache& Cache)
 	{
 		if (!IsValid(HeldActor))
 		{
-			return FVector::ZeroVector;
+			Cache.Reset();
+			return;
 		}
+
+		if (Cache.CachedActor.Get() == HeldActor)
+		{
+			return;
+		}
+
+		Cache.Reset();
+		Cache.CachedActor = const_cast<AActor*>(HeldActor);
 
 		static const FName HeadCleanZoneName(TEXT("HeadCleanZone"));
+		static const FName GrabAssistName(TEXT("GrabAssistCollision"));
+		static const FName GripPointAName(TEXT("GripPointA"));
+		static const FName OverlapProfileName(TEXT("OverlapAllDynamic"));
+
 		for (UActorComponent* Comp : HeldActor->GetComponents())
 		{
-			if (const USceneComponent* SceneComp = Cast<USceneComponent>(Comp))
+			if (!IsValid(Comp))
 			{
-				if (SceneComp->GetFName() == HeadCleanZoneName)
+				continue;
+			}
+
+			const FName CompName = Comp->GetFName();
+			if (USceneComponent* SceneComp = Cast<USceneComponent>(Comp))
+			{
+				if (CompName == HeadCleanZoneName && !Cache.HeadCleanZoneComp.IsValid())
 				{
-					return SceneComp->GetComponentLocation();
+					Cache.HeadCleanZoneComp = SceneComp;
+				}
+				else if (CompName == GripPointAName && !Cache.GripPointAComp.IsValid())
+				{
+					Cache.GripPointAComp = SceneComp;
 				}
 			}
-		}
 
-		const FBox Bounds = HeldActor->GetComponentsBoundingBox(true);
-		if (!Bounds.IsValid)
-		{
-			return HeldActor->GetActorLocation();
+			if (UPrimitiveComponent* Prim = Cast<UPrimitiveComponent>(Comp))
+			{
+				if (CompName == HeadCleanZoneName || CompName == GrabAssistName)
+				{
+					continue;
+				}
+				if (Prim->GetCollisionProfileName() == OverlapProfileName)
+				{
+					continue;
+				}
+				Cache.SolidPrimitives.Add(Prim);
+			}
 		}
-
-		const FVector BoundsCenter = Bounds.GetCenter();
-		const float MaxExtent = Bounds.GetExtent().GetMax();
-		if (MaxExtent > 30.0f && IsValid(OwnerPawn))
-		{
-			const FVector OutwardDir = (BoundsCenter - OwnerPawn->GetActorLocation()).GetSafeNormal();
-			return BoundsCenter + (OutwardDir * (MaxExtent * 0.5f));
-		}
-
-		return BoundsCenter;
 	}
 
-	FBox ComputeSolidVisualBounds(const AActor* Actor)
+	FBox ComputeSolidVisualBounds(const AActor* Actor, FScrubbyHeldGeometryCache* GeometryCache = nullptr)
 	{
 		FBox MeshBounds(ForceInit);
 		if (!IsValid(Actor))
 		{
 			return MeshBounds;
+		}
+
+		if (GeometryCache)
+		{
+			RefreshHeldGeometryCacheIfNeeded(Actor, *GeometryCache);
+			for (const TWeakObjectPtr<UPrimitiveComponent>& WeakPrim : GeometryCache->SolidPrimitives)
+			{
+				if (const UPrimitiveComponent* Prim = WeakPrim.Get())
+				{
+					const FBox CompBox = Prim->Bounds.GetBox();
+					if (CompBox.IsValid)
+					{
+						MeshBounds += CompBox;
+					}
+				}
+			}
+			return MeshBounds.IsValid ? MeshBounds : Actor->GetComponentsBoundingBox(false);
 		}
 
 		static const FName HeadCleanZoneName(TEXT("HeadCleanZone"));
@@ -99,10 +141,57 @@ namespace
 		return MeshBounds.IsValid ? MeshBounds : Actor->GetComponentsBoundingBox(false);
 	}
 
-	void ComputeHeldToolShaftEndpoints(AActor* HeldActor, const APawn* OwnerPawn, FVector& OutNearLoc, FVector& OutFarLoc, FVector& OutSolidCenter)
+	FVector ComputeActorTipWorldLocation(AActor* HeldActor, const APawn* OwnerPawn, FScrubbyHeldGeometryCache* GeometryCache = nullptr)
 	{
-		OutFarLoc = ComputeActorTipWorldLocation(HeldActor, OwnerPawn);
-		const FBox SolidBounds = ComputeSolidVisualBounds(HeldActor);
+		if (!IsValid(HeldActor))
+		{
+			return FVector::ZeroVector;
+		}
+
+		if (GeometryCache)
+		{
+			RefreshHeldGeometryCacheIfNeeded(HeldActor, *GeometryCache);
+			if (const USceneComponent* CachedTip = GeometryCache->HeadCleanZoneComp.Get())
+			{
+				return CachedTip->GetComponentLocation();
+			}
+		}
+		else
+		{
+			static const FName HeadCleanZoneName(TEXT("HeadCleanZone"));
+			for (UActorComponent* Comp : HeldActor->GetComponents())
+			{
+				if (const USceneComponent* SceneComp = Cast<USceneComponent>(Comp))
+				{
+					if (SceneComp->GetFName() == HeadCleanZoneName)
+					{
+						return SceneComp->GetComponentLocation();
+					}
+				}
+			}
+		}
+
+		const FBox Bounds = HeldActor->GetComponentsBoundingBox(true);
+		if (!Bounds.IsValid)
+		{
+			return HeldActor->GetActorLocation();
+		}
+
+		const FVector BoundsCenter = Bounds.GetCenter();
+		const float MaxExtent = Bounds.GetExtent().GetMax();
+		if (MaxExtent > 30.0f && IsValid(OwnerPawn))
+		{
+			const FVector OutwardDir = (BoundsCenter - OwnerPawn->GetActorLocation()).GetSafeNormal();
+			return BoundsCenter + (OutwardDir * (MaxExtent * 0.5f));
+		}
+
+		return BoundsCenter;
+	}
+
+	void ComputeHeldToolShaftEndpoints(AActor* HeldActor, const APawn* OwnerPawn, FVector& OutNearLoc, FVector& OutFarLoc, FVector& OutSolidCenter, FScrubbyHeldGeometryCache* GeometryCache = nullptr)
+	{
+		OutFarLoc = ComputeActorTipWorldLocation(HeldActor, OwnerPawn, GeometryCache);
+		const FBox SolidBounds = ComputeSolidVisualBounds(HeldActor, GeometryCache);
 		OutSolidCenter = SolidBounds.IsValid ? SolidBounds.GetCenter() : (IsValid(HeldActor) ? HeldActor->GetActorLocation() : FVector::ZeroVector);
 
 		if (!IsValid(HeldActor))
@@ -111,15 +200,26 @@ namespace
 			return;
 		}
 
-		static const FName GripPointAName(TEXT("GripPointA"));
-		for (UActorComponent* Comp : HeldActor->GetComponents())
+		if (GeometryCache)
 		{
-			if (const USceneComponent* SceneComp = Cast<USceneComponent>(Comp))
+			if (const USceneComponent* GripPointA = GeometryCache->GripPointAComp.Get())
 			{
-				if (SceneComp->GetFName() == GripPointAName)
+				OutNearLoc = GripPointA->GetComponentLocation();
+				return;
+			}
+		}
+		else
+		{
+			static const FName GripPointAName(TEXT("GripPointA"));
+			for (UActorComponent* Comp : HeldActor->GetComponents())
+			{
+				if (const USceneComponent* SceneComp = Cast<USceneComponent>(Comp))
 				{
-					OutNearLoc = SceneComp->GetComponentLocation();
-					return;
+					if (SceneComp->GetFName() == GripPointAName)
+					{
+						OutNearLoc = SceneComp->GetComponentLocation();
+						return;
+					}
 				}
 			}
 		}
@@ -164,7 +264,8 @@ namespace
 		const FVector& DesiredActorLoc,
 		bool bIncludePawns,
 		float PawnProbeRadius,
-		float PawnMargin)
+		float PawnMargin,
+		FScrubbyHeldGeometryCache* GeometryCache = nullptr)
 	{
 		if (!World || !IsValid(OwnerPawn))
 		{
@@ -203,10 +304,10 @@ namespace
 		}
 
 		const FVector CurrentActorLoc = HeldActor->GetActorLocation();
-		const FBox Bounds = ComputeSolidVisualBounds(HeldActor);
+		const FBox Bounds = ComputeSolidVisualBounds(HeldActor, GeometryCache);
 		const FVector BoundsOffset = Bounds.IsValid ? (Bounds.GetCenter() - CurrentActorLoc) : FVector::ZeroVector;
 		const FVector BoundsExtent = Bounds.IsValid ? Bounds.GetExtent() : FVector(12.0f);
-		const FVector TipOffset = ComputeActorTipWorldLocation(HeldActor, OwnerPawn) - CurrentActorLoc;
+		const FVector TipOffset = ComputeActorTipWorldLocation(HeldActor, OwnerPawn, GeometryCache) - CurrentActorLoc;
 
 		FCollisionObjectQueryParams WorldObjParams;
 		WorldObjParams.AddObjectTypesToQuery(ECC_WorldStatic);
@@ -372,6 +473,9 @@ void UScrubbyGrabSyncComponent::EndPlay(const EEndPlayReason::Type EndPlayReason
 
 void UScrubbyGrabSyncComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(UScrubbyGrabSyncComponent_TickComponent);
+	SCOPE_CYCLE_COUNTER(STAT_ScrubbyGrabSyncTick);
+
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
 
 	const float SafeDeltaTime = FMath::Min(DeltaTime, MaxTickDeltaTime);
@@ -454,14 +558,34 @@ void UScrubbyGrabSyncComponent::TickComponent(float DeltaTime, ELevelTick TickTy
 
 					const FTransform ParentTM = AttachParent->GetComponentTransform();
 					const FVector DesiredWorldLoc = ParentTM.TransformPosition(BaseRelLoc);
-					const FVector SafeWorldLoc = ComputeWorldGeometrySafeActorLocation(
-						World,
-						OwnerPawn,
-						HeldActor,
-						DesiredWorldLoc,
-						false,
-						HeldPawnPullbackRadius,
-						HeldPawnPullbackMargin);
+					const FVector OwnerLoc = OwnerPawn->GetActorLocation();
+					FScrubbyHeldGeometryCache& GeoCache = (Hand == EScrubbyHandSide::Left) ? LeftGeometryCache : RightGeometryCache;
+
+					FVector SafeWorldLoc;
+					if (ClipState.bHasEvaluatedSafeLoc
+						&& ClipState.LastEvaluatedHeldActor.Get() == HeldActor
+						&& DesiredWorldLoc.Equals(ClipState.LastEvaluatedDesiredWorldLoc, 0.25f)
+						&& OwnerLoc.Equals(ClipState.LastEvaluatedOwnerLoc, 0.25f))
+					{
+						SafeWorldLoc = ClipState.LastSafeWorldLoc;
+					}
+					else
+					{
+						SafeWorldLoc = ComputeWorldGeometrySafeActorLocation(
+							World,
+							OwnerPawn,
+							HeldActor,
+							DesiredWorldLoc,
+							false,
+							HeldPawnPullbackRadius,
+							HeldPawnPullbackMargin,
+							&GeoCache);
+						ClipState.LastEvaluatedHeldActor = HeldActor;
+						ClipState.LastEvaluatedDesiredWorldLoc = DesiredWorldLoc;
+						ClipState.LastEvaluatedOwnerLoc = OwnerLoc;
+						ClipState.LastSafeWorldLoc = SafeWorldLoc;
+						ClipState.bHasEvaluatedSafeLoc = true;
+					}
 
 					const FVector TargetWorldPullback = SafeWorldLoc - DesiredWorldLoc;
 					if (TargetWorldPullback.SizeSquared() >= ClipState.SmoothedWorldPullback.SizeSquared())
@@ -590,6 +714,17 @@ void UScrubbyGrabSyncComponent::RequestGrab(EScrubbyHandSide Hand, AActor* Targe
 		return;
 	}
 
+	if (Hand == EScrubbyHandSide::Left)
+	{
+		bHasSentLeftActorTransform = false;
+		bHasSentLeftDragTarget = false;
+	}
+	else
+	{
+		bHasSentRightActorTransform = false;
+		bHasSentRightDragTarget = false;
+	}
+
 	if (HasOwnerAuthority())
 	{
 		Server_RequestGrab_Implementation(Hand, TargetActor, TargetComponent, RequestedHoldMode);
@@ -611,6 +746,9 @@ void UScrubbyGrabSyncComponent::RequestRelease(EScrubbyHandSide Hand)
 	if (Hand == EScrubbyHandSide::Left)
 	{
 		bLocalEmptyReachLeft = false;
+		bHasSentLeftActorTransform = false;
+		bHasSentLeftDragTarget = false;
+		LeftGeometryCache.Reset();
 		if (UWorld* World = GetWorld())
 		{
 			World->GetTimerManager().ClearTimer(LeftReachPulseTimerHandle);
@@ -619,6 +757,9 @@ void UScrubbyGrabSyncComponent::RequestRelease(EScrubbyHandSide Hand)
 	else
 	{
 		bLocalEmptyReachRight = false;
+		bHasSentRightActorTransform = false;
+		bHasSentRightDragTarget = false;
+		RightGeometryCache.Reset();
 		if (UWorld* World = GetWorld())
 		{
 			World->GetTimerManager().ClearTimer(RightReachPulseTimerHandle);
@@ -958,15 +1099,31 @@ void UScrubbyGrabSyncComponent::SubmitLocalHeldActorTransform(EScrubbyHandSide H
 	{
 		return;
 	}
-	LastSendTime = CurrentTime;
 
 	const FVector_NetQuantize10 QuantizedLoc(ActorLocation);
 	if (HasOwnerAuthority())
 	{
+		LastSendTime = CurrentTime;
 		Server_UpdateHeldActorTransform_Implementation(Hand, QuantizedLoc, ActorRotation);
 	}
 	else
 	{
+		FVector& LastSentLoc = (Hand == EScrubbyHandSide::Left) ? LastSentLeftActorLoc : LastSentRightActorLoc;
+		FRotator& LastSentRot = (Hand == EScrubbyHandSide::Left) ? LastSentLeftActorRot : LastSentRightActorRot;
+		bool& bHasSent = (Hand == EScrubbyHandSide::Left) ? bHasSentLeftActorTransform : bHasSentRightActorTransform;
+
+		const bool bNegligibleDelta = bHasSent
+			&& FVector(QuantizedLoc).Equals(LastSentLoc, 0.1f)
+			&& ActorRotation.Equals(LastSentRot, 0.25f);
+		if (bNegligibleDelta && LastSendTime >= 0.0 && (CurrentTime - LastSendTime) < 0.25)
+		{
+			return;
+		}
+
+		LastSendTime = CurrentTime;
+		LastSentLoc = FVector(QuantizedLoc);
+		LastSentRot = ActorRotation;
+		bHasSent = true;
 		Server_UpdateHeldActorTransform(Hand, QuantizedLoc, ActorRotation);
 	}
 }
@@ -1006,7 +1163,23 @@ void UScrubbyGrabSyncComponent::SubmitLocalPhysicsDragTarget(EScrubbyHandSide Ha
 	{
 		return;
 	}
+
+	FVector& LastSentLoc = (Hand == EScrubbyHandSide::Left) ? LastSentLeftDragLoc : LastSentRightDragLoc;
+	FRotator& LastSentRot = (Hand == EScrubbyHandSide::Left) ? LastSentLeftDragRot : LastSentRightDragRot;
+	bool& bHasSent = (Hand == EScrubbyHandSide::Left) ? bHasSentLeftDragTarget : bHasSentRightDragTarget;
+
+	const bool bNegligibleDelta = bHasSent
+		&& FVector(QuantizedLoc).Equals(LastSentLoc, 0.1f)
+		&& TargetRotation.Equals(LastSentRot, 0.25f);
+	if (bNegligibleDelta && LastSendTime >= 0.0 && (CurrentTime - LastSendTime) < 0.25)
+	{
+		return;
+	}
+
 	LastSendTime = CurrentTime;
+	LastSentLoc = FVector(QuantizedLoc);
+	LastSentRot = TargetRotation;
+	bHasSent = true;
 
 	Server_UpdatePhysicsDragTarget(Hand, QuantizedLoc, TargetRotation, bControlRotation);
 }
@@ -1182,18 +1355,36 @@ bool UScrubbyGrabSyncComponent::CanLocallyGrabActor(AActor* CandidateActor) cons
 
 	if (!bAllowMultiPlayer)
 	{
-		for (TActorIterator<APawn> It(World); It; ++It)
+		auto IsOtherPawnHoldingCandidate = [OwnerPawn, CandidateActor](const APawn* OtherPawn) -> bool
 		{
-			const APawn* OtherPawn = *It;
 			if (!IsValid(OtherPawn) || OtherPawn == OwnerPawn)
 			{
-				continue;
+				return false;
 			}
 
 			if (const UScrubbyGrabSyncComponent* OtherGrab = OtherPawn->FindComponentByClass<UScrubbyGrabSyncComponent>())
 			{
-				if (OtherGrab->GetHeldActor(EScrubbyHandSide::Left) == CandidateActor
-					|| OtherGrab->GetHeldActor(EScrubbyHandSide::Right) == CandidateActor)
+				return OtherGrab->GetHeldActor(EScrubbyHandSide::Left) == CandidateActor
+					|| OtherGrab->GetHeldActor(EScrubbyHandSide::Right) == CandidateActor;
+			}
+			return false;
+		};
+
+		if (const AGameStateBase* GS = World->GetGameState())
+		{
+			for (const APlayerState* PS : GS->PlayerArray)
+			{
+				if (PS && IsOtherPawnHoldingCandidate(PS->GetPawn()))
+				{
+					return false;
+				}
+			}
+		}
+		else
+		{
+			for (TActorIterator<APawn> It(World); It; ++It)
+			{
+				if (IsOtherPawnHoldingCandidate(*It))
 				{
 					return false;
 				}
@@ -1206,6 +1397,19 @@ bool UScrubbyGrabSyncComponent::CanLocallyGrabActor(AActor* CandidateActor) cons
 
 FVector UScrubbyGrabSyncComponent::ComputeSafeHeldLocation(FVector DesiredWorldLocation, AActor* HeldActor, float ProbeRadius) const
 {
+	FScrubbyHeldGeometryCache* MatchingCache = nullptr;
+	if (IsValid(HeldActor))
+	{
+		if (LeftHandState.HeldActor.Get() == HeldActor)
+		{
+			MatchingCache = const_cast<FScrubbyHeldGeometryCache*>(&LeftGeometryCache);
+		}
+		else if (RightHandState.HeldActor.Get() == HeldActor)
+		{
+			MatchingCache = const_cast<FScrubbyHeldGeometryCache*>(&RightGeometryCache);
+		}
+	}
+
 	return ComputeWorldGeometrySafeActorLocation(
 		GetWorld(),
 		GetOwnerPawn(),
@@ -1213,16 +1417,23 @@ FVector UScrubbyGrabSyncComponent::ComputeSafeHeldLocation(FVector DesiredWorldL
 		DesiredWorldLocation,
 		bPreventHeldClipIntoOtherPawns,
 		ProbeRadius,
-		HeldPawnPullbackMargin);
+		HeldPawnPullbackMargin,
+		MatchingCache);
 }
 
 void UScrubbyGrabSyncComponent::OnRep_LeftHandState()
 {
+	bHasSentLeftActorTransform = false;
+	bHasSentLeftDragTarget = false;
 	if (LeftHandState.IsHolding())
 	{
 		LastLeftActorTransformSendTime = -1.0;
 		LastLeftPhysicsDragSendTime = -1.0;
 		LastHostActorMirrorTime = -1.0;
+	}
+	else
+	{
+		LeftGeometryCache.Reset();
 	}
 	SyncHeldActorPhysicsForHand(EScrubbyHandSide::Left, LeftHandState);
 	OnHandStateChanged.Broadcast(EScrubbyHandSide::Left, LeftHandState);
@@ -1230,11 +1441,17 @@ void UScrubbyGrabSyncComponent::OnRep_LeftHandState()
 
 void UScrubbyGrabSyncComponent::OnRep_RightHandState()
 {
+	bHasSentRightActorTransform = false;
+	bHasSentRightDragTarget = false;
 	if (RightHandState.IsHolding())
 	{
 		LastRightActorTransformSendTime = -1.0;
 		LastRightPhysicsDragSendTime = -1.0;
 		LastHostActorMirrorTime = -1.0;
+	}
+	else
+	{
+		RightGeometryCache.Reset();
 	}
 	SyncHeldActorPhysicsForHand(EScrubbyHandSide::Right, RightHandState);
 	OnHandStateChanged.Broadcast(EScrubbyHandSide::Right, RightHandState);
@@ -2845,6 +3062,9 @@ FVector UScrubbyGrabSyncComponent::ComputeHeldSwingTipLocation(AActor* HeldActor
 
 void UScrubbyGrabSyncComponent::UpdateServerHeldSwingImpacts(float DeltaTime)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(UScrubbyGrabSyncComponent_UpdateServerHeldSwingImpacts);
+	SCOPE_CYCLE_COUNTER(STAT_ScrubbyGrabSwingImpacts);
+
 	UWorld* World = GetWorld();
 	APawn* OwnerPawn = GetOwnerPawn();
 	if (!World || !IsValid(OwnerPawn) || DeltaTime <= KINDA_SMALL_NUMBER)
@@ -2886,11 +3106,15 @@ void UScrubbyGrabSyncComponent::UpdateServerHeldSwingImpacts(float DeltaTime)
 		double& StartTimeSlot = (Hand == EScrubbyHandSide::Left) ? LeftSwingStartTime : RightSwingStartTime;
 		bool& bHasPrevSlot = (Hand == EScrubbyHandSide::Left) ? bHasPrevLeftSwingTip : bHasPrevRightSwingTip;
 		FScrubbyHandSwingFilter& HandFilter = (Hand == EScrubbyHandSide::Left) ? LeftSwingFilter : RightSwingFilter;
+		FScrubbyHeldGeometryCache& GeoCache = (Hand == EScrubbyHandSide::Left) ? LeftGeometryCache : RightGeometryCache;
+		double& LastSlowPushTimeSlot = (Hand == EScrubbyHandSide::Left) ? LastLeftSlowPushSweepTime : LastRightSlowPushSweepTime;
+		const bool bAllowSlowPushSweepThisTick = (LastSlowPushTimeSlot < 0.0) || ((CurrentTime - LastSlowPushTimeSlot) >= 0.04);
+		bool bDidSlowPushSweep = false;
 
 		FVector NearLoc = FVector::ZeroVector;
 		FVector FarLoc = FVector::ZeroVector;
 		FVector SolidCenter = FVector::ZeroVector;
-		ComputeHeldToolShaftEndpoints(HeldActor, OwnerPawn, NearLoc, FarLoc, SolidCenter);
+		ComputeHeldToolShaftEndpoints(HeldActor, OwnerPawn, NearLoc, FarLoc, SolidCenter, &GeoCache);
 
 		if (!bHasPrevSlot || PrevActorSlot.Get() != HeldActor)
 		{
@@ -3115,10 +3339,12 @@ void UScrubbyGrabSyncComponent::UpdateServerHeldSwingImpacts(float DeltaTime)
 					}
 				}
 			}
-			else if (Sample.SmoothedWorldVel.SizeSquared2D() > FMath::Square(18.0f)
-				|| OwnerBodyVelocity.SizeSquared2D() > FMath::Square(18.0f)
-				|| DeltaSample.SizeSquared() > 0.04f)
+			else if (bAllowSlowPushSweepThisTick
+				&& (Sample.SmoothedWorldVel.SizeSquared2D() > FMath::Square(18.0f)
+					|| OwnerBodyVelocity.SizeSquared2D() > FMath::Square(18.0f)
+					|| DeltaSample.SizeSquared() > 0.04f))
 			{
+				bDidSlowPushSweep = true;
 				// Continuous smooth slow push along the entire tool shaft and tip without discrete LaunchCharacter steps.
 				auto ApplyGentlePushToTarget = [&](AActor* HitActor, UPrimitiveComponent* HitComp, FName BoneName, const FVector& ImpactLoc)
 				{
@@ -3222,6 +3448,11 @@ void UScrubbyGrabSyncComponent::UpdateServerHeldSwingImpacts(float DeltaTime)
 			}
 
 			Sample.PrevLoc = CurLoc;
+		}
+
+		if (bDidSlowPushSweep)
+		{
+			LastSlowPushTimeSlot = CurrentTime;
 		}
 
 		PrevTipSlot = FarLoc;

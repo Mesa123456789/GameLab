@@ -4,11 +4,16 @@
 
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/EngineTypes.h"
+#include "Engine/World.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/PlayerController.h"
 #include "PhysicsEngine/BodyInstance.h"
 #include "PhysicsEngine/PhysicalAnimationComponent.h"
+#include "ScrubbyBooGame.h"
 #include "Systems/Grab/ScrubbyGrabSyncComponent.h"
+
+DECLARE_CYCLE_STAT(TEXT("PlayerPhysics Tick"), STAT_ScrubbyPlayerPhysicsTick, STATGROUP_ScrubbyBoo);
 
 UScrubbyPlayerPhysicsComponent::UScrubbyPlayerPhysicsComponent()
 {
@@ -61,6 +66,9 @@ void UScrubbyPlayerPhysicsComponent::BeginPlay()
 
 void UScrubbyPlayerPhysicsComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(UScrubbyPlayerPhysicsComponent_TickComponent);
+	SCOPE_CYCLE_COUNTER(STAT_ScrubbyPlayerPhysicsTick);
+
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
 
 	ACharacter* OwnerChar = Cast<ACharacter>(GetOwner());
@@ -83,18 +91,56 @@ void UScrubbyPlayerPhysicsComponent::TickComponent(float DeltaTime, ELevelTick T
 		PrevActorLocation = CurrentLoc;
 		PrevActorYaw = CurrentYaw;
 		bPrevIsCrouched = OwnerChar->bIsCrouched;
+		RemoteThrottleAccumulator = 0.0f;
 		return;
 	}
 
-	const float SafeDeltaTime = FMath::Max(DeltaTime, 1.0e-4f);
+	float EffectiveDeltaTime = DeltaTime;
+	if (!OwnerChar->IsLocallyControlled() && !OwnerChar->HasAuthority() && RemoteOffscreenTickInterval > 0.0f)
+	{
+		bool bShouldThrottle = !Mesh->WasRecentlyRendered(0.25f);
+		if (!bShouldThrottle)
+		{
+			if (const UWorld* World = GetWorld())
+			{
+				if (const APlayerController* LocalPC = World->GetFirstPlayerController())
+				{
+					FVector ViewLoc = FVector::ZeroVector;
+					FRotator ViewRot = FRotator::ZeroRotator;
+					LocalPC->GetPlayerViewPoint(ViewLoc, ViewRot);
+					if (FVector::DistSquared(ViewLoc, CurrentLoc) > FMath::Square(RemoteFullRateDistanceCm))
+					{
+						bShouldThrottle = true;
+					}
+				}
+			}
+		}
+
+		if (bShouldThrottle)
+		{
+			RemoteThrottleAccumulator += DeltaTime;
+			if (RemoteThrottleAccumulator < RemoteOffscreenTickInterval)
+			{
+				return;
+			}
+			EffectiveDeltaTime = RemoteThrottleAccumulator;
+			RemoteThrottleAccumulator = 0.0f;
+		}
+		else
+		{
+			RemoteThrottleAccumulator = 0.0f;
+		}
+	}
+
+	const float SafeDeltaTime = FMath::Max(EffectiveDeltaTime, 1.0e-4f);
 	const float YawDelta = FMath::FindDeltaAngleDegrees(PrevActorYaw, CurrentYaw);
 	const float YawRateDegPerSec = YawDelta / SafeDeltaTime;
 
-	UpdateHeadLook(OwnerChar, Mesh, DeltaTime, YawRateDegPerSec);
+	UpdateHeadLook(OwnerChar, Mesh, EffectiveDeltaTime, YawRateDegPerSec);
 
 	if (bManageUpperBodyPhysics)
 	{
-		UpdateDynamicUpperBodyPhysics(OwnerChar, Mesh, DeltaTime, YawRateDegPerSec);
+		UpdateDynamicUpperBodyPhysics(OwnerChar, Mesh, EffectiveDeltaTime, YawRateDegPerSec);
 	}
 
 	PrevActorLocation = CurrentLoc;
@@ -105,6 +151,7 @@ void UScrubbyPlayerPhysicsComponent::TickComponent(float DeltaTime, ELevelTick T
 void UScrubbyPlayerPhysicsComponent::ReinitializeUpperBodyPhysics()
 {
 	bHasInitializedPhysics = false;
+	LastAppliedFlopAlpha = -1.0f;
 	InitializeUpperBodyPhysics();
 }
 
@@ -144,6 +191,7 @@ void UScrubbyPlayerPhysicsComponent::SetFullRagdollActive(bool bActive)
 	}
 
 	ReinitializeUpperBodyPhysics();
+	LastAppliedFlopAlpha = -1.0f;
 
 	if (OwnerChar)
 	{
@@ -336,23 +384,36 @@ void UScrubbyPlayerPhysicsComponent::UpdateDynamicUpperBodyPhysics(ACharacter* O
 		}
 	}
 
-	FPhysicalAnimationData SpineData;
-	SpineData.bIsLocalSimulation = true;
-	SpineData.OrientationStrength = FMath::Lerp(IdleSpineOrientationStrength, MovingSpineOrientationStrength, CurrentFlopAlpha);
-	SpineData.AngularVelocityStrength = FMath::Lerp(IdleSpineAngularVelocityStrength, MovingSpineAngularVelocityStrength, CurrentFlopAlpha);
-	SpineData.PositionStrength = 0.0f;
-	SpineData.VelocityStrength = 0.0f;
-	SpineData.MaxLinearForce = 0.0f;
-	SpineData.MaxAngularForce = 0.0f;
+	UScrubbyGrabSyncComponent* GrabSync = CachedGrabSyncComp.Get();
+	if (bManageFreeArmPhysics && !GrabSync)
+	{
+		GrabSync = OwnerChar->FindComponentByClass<UScrubbyGrabSyncComponent>();
+		CachedGrabSyncComp = GrabSync;
+	}
 
-	FPhysicalAnimationData HeadData;
-	HeadData.bIsLocalSimulation = true;
-	HeadData.OrientationStrength = FMath::Lerp(IdleHeadOrientationStrength, MovingHeadOrientationStrength, CurrentFlopAlpha);
-	HeadData.AngularVelocityStrength = FMath::Lerp(IdleHeadAngularVelocityStrength, MovingHeadAngularVelocityStrength, CurrentFlopAlpha);
-	HeadData.PositionStrength = 0.0f;
-	HeadData.VelocityStrength = 0.0f;
-	HeadData.MaxLinearForce = 0.0f;
-	HeadData.MaxAngularForce = 0.0f;
+	const bool bLeftHandActive = GrabSync && GrabSync->IsHandActive(EScrubbyHandSide::Left);
+	const bool bRightHandActive = GrabSync && GrabSync->IsHandActive(EScrubbyHandSide::Right);
+
+	float ArmWeight = FMath::Lerp(IdleArmPhysicsWeight, MovingArmPhysicsWeight, CurrentFlopAlpha);
+	if (bIsSpikeDamping)
+	{
+		ArmWeight *= 0.5f;
+	}
+	ArmWeight = FMath::Clamp(ArmWeight, 0.0f, 1.0f);
+
+	const bool bUpperBodyDirty = (LastAppliedFlopAlpha < 0.0f)
+		|| !FMath::IsNearlyEqual(CurrentFlopAlpha, LastAppliedFlopAlpha, 0.005f)
+		|| !FMath::IsNearlyEqual(CurrentUpperBodyPhysicsWeight, LastAppliedUpperBodyWeight, 0.005f);
+
+	const bool bArmsDirty = bUpperBodyDirty
+		|| !FMath::IsNearlyEqual(ArmWeight, LastAppliedArmWeight, 0.005f)
+		|| (bLeftHandActive != bLastAppliedLeftHandActive)
+		|| (bRightHandActive != bLastAppliedRightHandActive);
+
+	if (!bUpperBodyDirty && (!bManageFreeArmPhysics || !bArmsDirty))
+	{
+		return;
+	}
 
 	auto ApplyBonePhysics = [&](const FName& BoneName, const FPhysicalAnimationData& Data, float BlendWeight)
 	{
@@ -375,28 +436,38 @@ void UScrubbyPlayerPhysicsComponent::UpdateDynamicUpperBodyPhysics(ACharacter* O
 		}
 	};
 
-	for (const FName& BoneName : UpperBodyDynamicBones)
+	if (bUpperBodyDirty)
 	{
-		const FPhysicalAnimationData& DataToApply = (BoneName == HeadBoneName) ? HeadData : SpineData;
-		ApplyBonePhysics(BoneName, DataToApply, CurrentUpperBodyPhysicsWeight);
+		FPhysicalAnimationData SpineData;
+		SpineData.bIsLocalSimulation = true;
+		SpineData.OrientationStrength = FMath::Lerp(IdleSpineOrientationStrength, MovingSpineOrientationStrength, CurrentFlopAlpha);
+		SpineData.AngularVelocityStrength = FMath::Lerp(IdleSpineAngularVelocityStrength, MovingSpineAngularVelocityStrength, CurrentFlopAlpha);
+		SpineData.PositionStrength = 0.0f;
+		SpineData.VelocityStrength = 0.0f;
+		SpineData.MaxLinearForce = 0.0f;
+		SpineData.MaxAngularForce = 0.0f;
+
+		FPhysicalAnimationData HeadData;
+		HeadData.bIsLocalSimulation = true;
+		HeadData.OrientationStrength = FMath::Lerp(IdleHeadOrientationStrength, MovingHeadOrientationStrength, CurrentFlopAlpha);
+		HeadData.AngularVelocityStrength = FMath::Lerp(IdleHeadAngularVelocityStrength, MovingHeadAngularVelocityStrength, CurrentFlopAlpha);
+		HeadData.PositionStrength = 0.0f;
+		HeadData.VelocityStrength = 0.0f;
+		HeadData.MaxLinearForce = 0.0f;
+		HeadData.MaxAngularForce = 0.0f;
+
+		for (const FName& BoneName : UpperBodyDynamicBones)
+		{
+			const FPhysicalAnimationData& DataToApply = (BoneName == HeadBoneName) ? HeadData : SpineData;
+			ApplyBonePhysics(BoneName, DataToApply, CurrentUpperBodyPhysicsWeight);
+		}
+
+		LastAppliedFlopAlpha = CurrentFlopAlpha;
+		LastAppliedUpperBodyWeight = CurrentUpperBodyPhysicsWeight;
 	}
 
-	if (bManageFreeArmPhysics)
+	if (bManageFreeArmPhysics && bArmsDirty)
 	{
-		UScrubbyGrabSyncComponent* GrabSync = CachedGrabSyncComp.Get();
-		if (!GrabSync)
-		{
-			GrabSync = OwnerChar->FindComponentByClass<UScrubbyGrabSyncComponent>();
-			CachedGrabSyncComp = GrabSync;
-		}
-
-		float ArmWeight = FMath::Lerp(IdleArmPhysicsWeight, MovingArmPhysicsWeight, CurrentFlopAlpha);
-		if (bIsSpikeDamping)
-		{
-			ArmWeight *= 0.5f;
-		}
-		ArmWeight = FMath::Clamp(ArmWeight, 0.0f, 1.0f);
-
 		FPhysicalAnimationData ArmData;
 		ArmData.bIsLocalSimulation = true;
 		ArmData.OrientationStrength = FMath::Lerp(IdleArmOrientationStrength, MovingArmOrientationStrength, CurrentFlopAlpha);
@@ -406,7 +477,7 @@ void UScrubbyPlayerPhysicsComponent::UpdateDynamicUpperBodyPhysics(ACharacter* O
 		ArmData.MaxLinearForce = 0.0f;
 		ArmData.MaxAngularForce = 0.0f;
 
-		if (!GrabSync || !GrabSync->IsHandActive(EScrubbyHandSide::Left))
+		if (!bLeftHandActive)
 		{
 			for (const FName& BoneName : LeftArmDynamicBones)
 			{
@@ -414,13 +485,17 @@ void UScrubbyPlayerPhysicsComponent::UpdateDynamicUpperBodyPhysics(ACharacter* O
 			}
 		}
 
-		if (!GrabSync || !GrabSync->IsHandActive(EScrubbyHandSide::Right))
+		if (!bRightHandActive)
 		{
 			for (const FName& BoneName : RightArmDynamicBones)
 			{
 				ApplyBonePhysics(BoneName, ArmData, ArmWeight);
 			}
 		}
+
+		LastAppliedArmWeight = ArmWeight;
+		bLastAppliedLeftHandActive = bLeftHandActive;
+		bLastAppliedRightHandActive = bRightHandActive;
 	}
 }
 

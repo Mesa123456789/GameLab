@@ -15,6 +15,7 @@
 #include "Net/VoiceConfig.h"
 #include "OnlineSubsystem.h"
 #include "OnlineSubsystemUtils.h"
+#include "ScrubbyBooGame.h"
 #include "Sound/SoundAttenuation.h"
 #include "Sound/SoundEffectSource.h"
 #include "Systems/AI/ScrubbyGhostCharacter.h"
@@ -22,10 +23,13 @@
 #include "Systems/VoiceChat/ScrubbyVOIPTalker.h"
 #include "Systems/VoiceChat/ScrubbyVoiceChatSubsystem.h"
 
+DECLARE_CYCLE_STAT(TEXT("VoiceChat Tick"), STAT_ScrubbyVoiceChatTick, STATGROUP_ScrubbyBoo);
+
 UScrubbyVoiceChatComponent::UScrubbyVoiceChatComponent()
 {
 	SetIsReplicatedByDefault(true);
 	PrimaryComponentTick.bCanEverTick = true;
+	PrimaryComponentTick.TickInterval = 0.05f;
 }
 
 void UScrubbyVoiceChatComponent::BeginPlay()
@@ -106,6 +110,9 @@ void UScrubbyVoiceChatComponent::GetLifetimeReplicatedProps(TArray<FLifetimeProp
 
 void UScrubbyVoiceChatComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(UScrubbyVoiceChatComponent_TickComponent);
+	SCOPE_CYCLE_COUNTER(STAT_ScrubbyVoiceChatTick);
+
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
 
 	TrySetupTalkerAndChannel();

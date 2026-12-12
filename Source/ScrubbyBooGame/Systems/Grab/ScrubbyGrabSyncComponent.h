@@ -57,18 +57,44 @@ struct FScrubbyHandSwingFilter
 struct FScrubbyLocalAntiClipState
 {
 	TWeakObjectPtr<USceneComponent> LastAttachParent;
+	TWeakObjectPtr<AActor> LastEvaluatedHeldActor;
 	FVector LastAppliedLocalOffset = FVector::ZeroVector;
 	FVector LastPostClampRelLocation = FVector::ZeroVector;
 	FVector SmoothedWorldPullback = FVector::ZeroVector;
+	FVector LastEvaluatedDesiredWorldLoc = FVector::ZeroVector;
+	FVector LastEvaluatedOwnerLoc = FVector::ZeroVector;
+	FVector LastSafeWorldLoc = FVector::ZeroVector;
 	bool bHasState = false;
+	bool bHasEvaluatedSafeLoc = false;
 
 	void Reset()
 	{
 		LastAttachParent.Reset();
+		LastEvaluatedHeldActor.Reset();
 		LastAppliedLocalOffset = FVector::ZeroVector;
 		LastPostClampRelLocation = FVector::ZeroVector;
 		SmoothedWorldPullback = FVector::ZeroVector;
+		LastEvaluatedDesiredWorldLoc = FVector::ZeroVector;
+		LastEvaluatedOwnerLoc = FVector::ZeroVector;
+		LastSafeWorldLoc = FVector::ZeroVector;
 		bHasState = false;
+		bHasEvaluatedSafeLoc = false;
+	}
+};
+
+struct FScrubbyHeldGeometryCache
+{
+	TWeakObjectPtr<AActor> CachedActor;
+	TArray<TWeakObjectPtr<UPrimitiveComponent>> SolidPrimitives;
+	TWeakObjectPtr<USceneComponent> HeadCleanZoneComp;
+	TWeakObjectPtr<USceneComponent> GripPointAComp;
+
+	void Reset()
+	{
+		CachedActor.Reset();
+		SolidPrimitives.Reset();
+		HeadCleanZoneComp.Reset();
+		GripPointAComp.Reset();
 	}
 };
 
@@ -637,4 +663,26 @@ private:
 	FVector CachedLeftReachEnd = FVector::ZeroVector;
 	FVector CachedRightReachStart = FVector::ZeroVector;
 	FVector CachedRightReachEnd = FVector::ZeroVector;
+
+	FScrubbyHeldGeometryCache LeftGeometryCache;
+	FScrubbyHeldGeometryCache RightGeometryCache;
+
+	FVector LastSentLeftActorLoc = FVector::ZeroVector;
+	FRotator LastSentLeftActorRot = FRotator::ZeroRotator;
+	bool bHasSentLeftActorTransform = false;
+
+	FVector LastSentRightActorLoc = FVector::ZeroVector;
+	FRotator LastSentRightActorRot = FRotator::ZeroRotator;
+	bool bHasSentRightActorTransform = false;
+
+	FVector LastSentLeftDragLoc = FVector::ZeroVector;
+	FRotator LastSentLeftDragRot = FRotator::ZeroRotator;
+	bool bHasSentLeftDragTarget = false;
+
+	FVector LastSentRightDragLoc = FVector::ZeroVector;
+	FRotator LastSentRightDragRot = FRotator::ZeroRotator;
+	bool bHasSentRightDragTarget = false;
+
+	double LastLeftSlowPushSweepTime = -1.0;
+	double LastRightSlowPushSweepTime = -1.0;
 };

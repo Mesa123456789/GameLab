@@ -435,21 +435,24 @@ void UScrubbyKumanBehaviorComponent::TryChildKickNearbyWork()
 	const FVector GhostLoc = Ghost->GetActorLocation();
 	const float SearchSq = FMath::Square(ChildKickSearchRadius);
 
-	for (TActorIterator<AActor> It(World); It; ++It)
+	for (const TWeakObjectPtr<UScrubbyCleanableComponent>& WeakCleanable : ProgressComp->GetRegisteredCleanables())
 	{
-		AActor* Candidate = *It;
-		if (!IsValid(Candidate) || FVector::DistSquared(GhostLoc, Candidate->GetActorLocation()) > SearchSq)
+		UScrubbyCleanableComponent* Cleanable = WeakCleanable.Get();
+		if (!IsValid(Cleanable))
 		{
 			continue;
 		}
 
-		if (UScrubbyCleanableComponent* Cleanable = Candidate->FindComponentByClass<UScrubbyCleanableComponent>())
+		const AActor* CleanableOwner = Cleanable->GetOwner();
+		if (!IsValid(CleanableOwner) || FVector::DistSquared(GhostLoc, CleanableOwner->GetActorLocation()) > SearchSq)
 		{
-			if (Cleanable->IsCompleted() && ProgressComp->TryRedirtyCleanable(Cleanable, 0.0f, false))
-			{
-				Multicast_PlayKumanLaugh();
-				return;
-			}
+			continue;
+		}
+
+		if (Cleanable->IsCompleted() && ProgressComp->TryRedirtyCleanable(Cleanable, 0.0f, false))
+		{
+			Multicast_PlayKumanLaugh();
+			return;
 		}
 	}
 }

@@ -11,10 +11,13 @@
 #include "Misc/Base64.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/Paths.h"
+#include "ScrubbyBooGame.h"
 #include "Systems/VoiceCasting/Matching/VoiceTextNormalizer.h"
 #include "Systems/VoiceCasting/Recognition/VoiceRecognizerBackend.h"
 #include "Systems/VoiceCasting/Recognition/WhisperLocalBackend.h"
 #include "UnrealClient.h"
+
+DECLARE_CYCLE_STAT(TEXT("VoiceRecognizer Tick"), STAT_ScrubbyVoiceRecognizerTick, STATGROUP_ScrubbyBoo);
 
 TArray<TWeakObjectPtr<UVoiceRecognizerSubsystem>> UVoiceRecognizerSubsystem::LiveInstances;
 
@@ -148,6 +151,9 @@ bool UVoiceRecognizerSubsystem::IsTickable() const
 
 void UVoiceRecognizerSubsystem::Tick(float DeltaTime)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(UVoiceRecognizerSubsystem_Tick);
+	SCOPE_CYCLE_COUNTER(STAT_ScrubbyVoiceRecognizerTick);
+
 	if (!bIsSubsystemInitialized)
 	{
 		return;

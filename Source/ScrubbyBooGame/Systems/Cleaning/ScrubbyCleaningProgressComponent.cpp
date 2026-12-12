@@ -295,10 +295,31 @@ UScrubbyCleaningProgressComponent* UScrubbyCleaningProgressComponent::FindInWorl
 		return nullptr;
 	}
 
+	static TMap<TWeakObjectPtr<UWorld>, TWeakObjectPtr<UScrubbyCleaningProgressComponent>> CachedByWorld;
+	for (auto It = CachedByWorld.CreateIterator(); It; ++It)
+	{
+		if (!It->Key.IsValid() || !It->Value.IsValid())
+		{
+			It.RemoveCurrent();
+		}
+	}
+
+	if (const TWeakObjectPtr<UScrubbyCleaningProgressComponent>* FoundCached = CachedByWorld.Find(World))
+	{
+		if (UScrubbyCleaningProgressComponent* CachedComp = FoundCached->Get())
+		{
+			if (IsValid(CachedComp))
+			{
+				return CachedComp;
+			}
+		}
+	}
+
 	if (const AGameStateBase* GS = World->GetGameState())
 	{
 		if (UScrubbyCleaningProgressComponent* ProgressComp = GS->FindComponentByClass<UScrubbyCleaningProgressComponent>())
 		{
+			CachedByWorld.Add(World, ProgressComp);
 			return ProgressComp;
 		}
 	}
@@ -309,6 +330,7 @@ UScrubbyCleaningProgressComponent* UScrubbyCleaningProgressComponent::FindInWorl
 		{
 			if (UScrubbyCleaningProgressComponent* ProgressComp = Actor->FindComponentByClass<UScrubbyCleaningProgressComponent>())
 			{
+				CachedByWorld.Add(World, ProgressComp);
 				return ProgressComp;
 			}
 		}

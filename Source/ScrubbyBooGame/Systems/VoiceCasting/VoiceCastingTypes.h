@@ -173,7 +173,7 @@ struct SCRUBBYBOOGAME_API FVoiceSessionParams
 
 	/** Interval in seconds between sliding-window inference dispatches while speaking. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ScrubbyBoo|VoiceCasting", meta = (ClampMin = "0.1", ClampMax = "1.5"))
-	float InferenceStepSeconds = 0.12f;
+	float InferenceStepSeconds = 0.30f;
 };
 
 /** Transcript packet emitted back to the Game Thread after an inference pass. */

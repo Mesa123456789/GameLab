@@ -17,7 +17,7 @@ FWhisperLocalBackend::FWhisperLocalBackend()
 	: AliveFlag(MakeShared<std::atomic<bool>, ESPMode::ThreadSafe>(true))
 {
 	const int32 CoreCount = FPlatformMisc::NumberOfCores();
-	InferenceThreads.store(FMath::Clamp(CoreCount - 2, 2, 6), std::memory_order_relaxed);
+	InferenceThreads.store(FMath::Clamp(CoreCount / 2, 2, 4), std::memory_order_relaxed);
 
 	FScopeLock Lock(&MetricsMutex);
 	Metrics.BackendType = EVoiceBackendType::LocalWhisper;

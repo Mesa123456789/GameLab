@@ -22,6 +22,7 @@
 AScrubbyPlayerBase::AScrubbyPlayerBase()
 {
 	PrimaryActorTick.bCanEverTick = true;
+	PrimaryActorTick.bStartWithTickEnabled = false;
 
 	bReplicates = true;
 	SetReplicateMovement(true);
@@ -83,6 +84,7 @@ void AScrubbyPlayerBase::BeginPlay()
 	{
 		ApplyRagdollState(true);
 	}
+	UpdateRagdollTickEnabled();
 
 	if (GrabSyncComponent)
 	{
@@ -546,6 +548,7 @@ void AScrubbyPlayerBase::OnRep_IsRagdolled()
 	}
 
 	ApplyRagdollState(bIsRagdolled);
+	UpdateRagdollTickEnabled();
 	OnRagdollStateChanged.Broadcast(bIsRagdolled);
 	BP_OnRagdollStateChanged(bIsRagdolled);
 }
@@ -730,6 +733,7 @@ void AScrubbyPlayerBase::ApplyRagdollState(bool bEnableRagdoll)
 
 		bIsRecoveringFromRagdoll = true;
 		RagdollRecoveryElapsed = 0.0f;
+		UpdateRagdollTickEnabled();
 
 		const FTransform StandingFallbackTM = Capsule
 			? (CachedMeshRelativeTransform * Capsule->GetComponentTransform())
@@ -809,6 +813,7 @@ void AScrubbyPlayerBase::FinishRagdollRecovery()
 	bIsRecoveringFromRagdoll = false;
 	RagdollRecoveryElapsed = 0.0f;
 	bHasInitializedRagdollCam = false;
+	UpdateRagdollTickEnabled();
 
 	USkeletalMeshComponent* MeshComp = GetMesh();
 	UCapsuleComponent* Capsule = GetCapsuleComponent();
@@ -859,6 +864,11 @@ void AScrubbyPlayerBase::FinishRagdollRecovery()
 			RagdollImmunityEndTime = World->GetTimeSeconds() + static_cast<double>(PostRecoveryRagdollImmunityDuration);
 		}
 	}
+}
+
+void AScrubbyPlayerBase::UpdateRagdollTickEnabled()
+{
+	SetActorTickEnabled(bIsRagdolled || bIsRecoveringFromRagdoll);
 }
 
 void AScrubbyPlayerBase::UpdateRagdollServer(float /*DeltaTime*/)

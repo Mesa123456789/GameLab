@@ -227,6 +227,14 @@ protected:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|PlayerPhysics", meta = (ClampMin = "30.0", ClampMax = "1080.0"))
 	float MaxBonkHeadAngularSpeedDeg = 420.0f;
 
+	/** Tick interval (seconds) used for off-screen or distant simulated-proxy remote players (0.1 = 10 Hz). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|PlayerPhysics", meta = (ClampMin = "0.0", ClampMax = "0.5"))
+	float RemoteOffscreenTickInterval = 0.1f;
+
+	/** Distance (cm) within which visible remote simulated proxies update upper-body physics at full frame rate. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|PlayerPhysics", meta = (ClampMin = "300.0", ClampMax = "10000.0"))
+	float RemoteFullRateDistanceCm = 1800.0f;
+
 private:
 	void InitializeUpperBodyPhysics();
 	void UpdateHeadLook(ACharacter* OwnerChar, USkeletalMeshComponent* Mesh, float DeltaTime, float YawRateDegPerSec);
@@ -250,4 +258,11 @@ private:
 	float SpikeDampRemaining = 0.0f;
 	float BonkFlopRemaining = 0.0f;
 	bool bFullRagdollActive = false;
+
+	float LastAppliedFlopAlpha = -1.0f;
+	float LastAppliedUpperBodyWeight = -1.0f;
+	float LastAppliedArmWeight = -1.0f;
+	bool bLastAppliedLeftHandActive = false;
+	bool bLastAppliedRightHandActive = false;
+	float RemoteThrottleAccumulator = 0.0f;
 };
