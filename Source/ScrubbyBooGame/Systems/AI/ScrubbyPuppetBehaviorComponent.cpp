@@ -3,6 +3,7 @@
 #include "Systems/AI/ScrubbyPuppetBehaviorComponent.h"
 
 #include "AIController.h"
+#include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/GameStateBase.h"
@@ -18,6 +19,8 @@
 
 UScrubbyPuppetBehaviorComponent::UScrubbyPuppetBehaviorComponent()
 {
+	PrimaryComponentTick.bCanEverTick = true;
+	PrimaryComponentTick.bStartWithTickEnabled = false;
 }
 
 void UScrubbyPuppetBehaviorComponent::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
@@ -26,6 +29,7 @@ void UScrubbyPuppetBehaviorComponent::GetLifetimeReplicatedProps(TArray<FLifetim
 
 	DOREPLIFETIME(UScrubbyPuppetBehaviorComponent, PuppetPhase);
 	DOREPLIFETIME(UScrubbyPuppetBehaviorComponent, SkillCheckState);
+	DOREPLIFETIME(UScrubbyPuppetBehaviorComponent, bPlayingAttackStrike);
 }
 
 void UScrubbyPuppetBehaviorComponent::BeginPlay()
@@ -49,12 +53,42 @@ void UScrubbyPuppetBehaviorComponent::BeginPlay()
 
 void UScrubbyPuppetBehaviorComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	ReleaseLocalPlayerQTELock();
+
 	if (UWorld* World = GetWorld())
 	{
 		World->GetTimerManager().ClearTimer(LogicTimerHandle);
 	}
 
 	Super::EndPlay(EndPlayReason);
+}
+
+void UScrubbyPuppetBehaviorComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
+{
+	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
+
+	if (!bLocalInputLocked || !SkillCheckState.bActive || !IsValid(SkillCheckState.TargetPawn) || !SkillCheckState.TargetPawn->IsLocallyControlled())
+	{
+		ReleaseLocalPlayerQTELock();
+		return;
+	}
+
+	APlayerController* PC = LockedLocalPC.Get();
+	const AActor* OwnerActor = GetOwner();
+	if (!PC || !OwnerActor)
+	{
+		ReleaseLocalPlayerQTELock();
+		return;
+	}
+
+	const FVector EyeLoc = SkillCheckState.TargetPawn->GetPawnViewLocation();
+	const FVector FocusLoc = OwnerActor->GetActorLocation() + FVector(0.0f, 0.0f, ForceFacePuppetFocusHeightOffset);
+	FRotator DesiredRot = (FocusLoc - EyeLoc).Rotation();
+	DesiredRot.Pitch = FMath::ClampAngle(DesiredRot.Pitch, -60.0f, 60.0f);
+	DesiredRot.Roll = 0.0f;
+
+	const FRotator SmoothedRot = FMath::RInterpTo(PC->GetControlRotation(), DesiredRot, DeltaTime, ForceFaceTurnSpeed);
+	PC->SetControlRotation(SmoothedRot);
 }
 
 void UScrubbyPuppetBehaviorComponent::OnGhostCountered()
@@ -86,6 +120,7 @@ void UScrubbyPuppetBehaviorComponent::OnGhostStunned(float /*Duration*/)
 	const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
 	StunPauseStartTime = Now;
 	LastMoveTarget.Reset();
+	SetPlayingAttackStrikeOnServer(false);
 
 	if (SkillCheckState.bActive)
 	{
@@ -248,8 +283,12 @@ void UScrubbyPuppetBehaviorComponent::TickPuppetServer()
 	{
 		if (bWatched)
 		{
-			UnwatchedStartTime = -1.0;
-			SetPuppetPhaseOnServer(EScrubbyPuppetPhase::IdleFrozen);
+			if (AI)
+			{
+				AI->StopMovement();
+				AI->ClearFocus(EAIFocusPriority::Gameplay);
+			}
+			LastMoveTarget.Reset();
 			return;
 		}
 
@@ -266,6 +305,27 @@ void UScrubbyPuppetBehaviorComponent::TickPuppetServer()
 			return;
 		}
 
+		if (Ghost->HasTerritoryBound() && !Ghost->IsPointInsideTerritory(TargetPawn->GetActorLocation()))
+		{
+			if (APawn* InTerritoryTarget = FindBestToolHolderTarget())
+			{
+				TargetPawn = InTerritoryTarget;
+				Ghost->SetCurrentTarget(TargetPawn);
+			}
+			else if (FVector::DistSquared(Ghost->GetActorLocation(), TargetPawn->GetActorLocation()) > FMath::Square(Ghost->GetLoseSightRadius()))
+			{
+				Ghost->SetCurrentTarget(nullptr);
+				if (AI)
+				{
+					AI->StopMovement();
+					AI->ClearFocus(EAIFocusPriority::Gameplay);
+				}
+				UnwatchedStartTime = -1.0;
+				SetPuppetPhaseOnServer(EScrubbyPuppetPhase::IdleFrozen);
+				return;
+			}
+		}
+
 		if (AI)
 		{
 			AI->SetFocus(TargetPawn);
@@ -277,7 +337,8 @@ void UScrubbyPuppetBehaviorComponent::TickPuppetServer()
 				LastMoveTargetLocation);
 		}
 
-		if (FVector::DistSquared(Ghost->GetActorLocation(), TargetPawn->GetActorLocation()) <= FMath::Square(ReachTriggerDistance))
+		const bool bTargetInsideTerritory = !Ghost->HasTerritoryBound() || Ghost->IsPointInsideTerritory(TargetPawn->GetActorLocation());
+		if (bTargetInsideTerritory && FVector::DistSquared(Ghost->GetActorLocation(), TargetPawn->GetActorLocation()) <= FMath::Square(ReachTriggerDistance))
 		{
 			if (AI)
 			{
@@ -291,6 +352,26 @@ void UScrubbyPuppetBehaviorComponent::TickPuppetServer()
 
 	case EScrubbyPuppetPhase::Reaching:
 	{
+		// Teammate gaze freezes reaching only before TugOfWar starts.
+		if (bWatched)
+		{
+			if (AI)
+			{
+				AI->StopMovement();
+				AI->ClearFocus(EAIFocusPriority::Gameplay);
+			}
+			bWatchedDuringReach = true;
+			PhaseStartTime = Now;
+			return;
+		}
+
+		if (bWatchedDuringReach)
+		{
+			bWatchedDuringReach = false;
+			SetPuppetPhaseOnServer(EScrubbyPuppetPhase::Stalking);
+			return;
+		}
+
 		if (AI)
 		{
 			AI->StopMovement();
@@ -300,14 +381,6 @@ void UScrubbyPuppetBehaviorComponent::TickPuppetServer()
 			}
 		}
 
-		// Teammate gaze freezes reaching only before TugOfWar starts.
-		if (bWatched)
-		{
-			UnwatchedStartTime = -1.0;
-			SetPuppetPhaseOnServer(EScrubbyPuppetPhase::IdleFrozen);
-			return;
-		}
-
 		APawn* TargetPawn = Cast<APawn>(Ghost->GetCurrentTarget());
 		if (!IsValidAliveTarget(TargetPawn))
 		{
@@ -315,21 +388,60 @@ void UScrubbyPuppetBehaviorComponent::TickPuppetServer()
 			return;
 		}
 
+		if (Ghost->HasTerritoryBound() && !Ghost->IsPointInsideTerritory(TargetPawn->GetActorLocation()))
+		{
+			SetPuppetPhaseOnServer(EScrubbyPuppetPhase::Stalking);
+			return;
+		}
+
 		if ((Now - PhaseStartTime) >= static_cast<double>(ReachTelegraphDuration))
 		{
-			StartTugOfWar(TargetPawn);
+			if (bEnableTugSkillCheck)
+			{
+				StartTugOfWar(TargetPawn);
+			}
+			else
+			{
+				StartDirectAttack(TargetPawn);
+			}
 		}
 		return;
 	}
 
 	case EScrubbyPuppetPhase::TugOfWar:
 	{
+		if (bPlayingAttackStrike)
+		{
+			if (AI)
+			{
+				AI->StopMovement();
+			}
+
+			if ((Now - PhaseStartTime) >= static_cast<double>(DirectAttackDuration))
+			{
+				SetPlayingAttackStrikeOnServer(false);
+				SetPuppetPhaseOnServer(EScrubbyPuppetPhase::RetreatCooldown);
+			}
+			return;
+		}
+
+		if (!bEnableTugSkillCheck)
+		{
+			SetPuppetPhaseOnServer(EScrubbyPuppetPhase::RetreatCooldown);
+			return;
+		}
 		// Teammate looking does NOT win or pause Tug-of-War (GDD §08).
 		APawn* TargetPawn = ActiveTugTarget.Get();
 		if (!IsValidAliveTarget(TargetPawn))
 		{
 			ServerCancelTugOfWar();
 			return;
+		}
+
+		if (AI)
+		{
+			AI->StopMovement();
+			AI->SetFocus(TargetPawn);
 		}
 
 		const float Delta = 0.05f;
@@ -383,6 +495,12 @@ void UScrubbyPuppetBehaviorComponent::SetPuppetPhaseOnServer(EScrubbyPuppetPhase
 	PuppetPhase = NewPhase;
 	PhaseStartTime = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
 	LastMoveTarget.Reset();
+	bWatchedDuringReach = false;
+
+	if (NewPhase != EScrubbyPuppetPhase::TugOfWar && bPlayingAttackStrike)
+	{
+		SetPlayingAttackStrikeOnServer(false);
+	}
 
 	if (bSyncGhostState)
 	{
@@ -418,7 +536,7 @@ void UScrubbyPuppetBehaviorComponent::SyncGhostStateToPuppetPhase(AScrubbyGhostC
 		break;
 	case EScrubbyPuppetPhase::TugOfWar:
 		Ghost->SetGhostState(EScrubbyGhostState::Attack);
-		Ghost->SetAttackPhase(EScrubbyGhostAttackPhase::Hit);
+		Ghost->SetAttackPhase(bPlayingAttackStrike ? EScrubbyGhostAttackPhase::Hit : EScrubbyGhostAttackPhase::Warning);
 		break;
 	case EScrubbyPuppetPhase::RetreatCooldown:
 		Ghost->SetAttackPhase(EScrubbyGhostAttackPhase::Recovery);
@@ -450,6 +568,11 @@ APawn* UScrubbyPuppetBehaviorComponent::FindBestToolHolderTarget() const
 			continue;
 		}
 
+		if (Ghost->HasTerritoryBound() && !Ghost->IsPointInsideTerritory(Candidate->GetActorLocation()))
+		{
+			continue;
+		}
+
 		const float DistSq = FVector::DistSquared(Ghost->GetActorLocation(), Candidate->GetActorLocation());
 		bool bHoldsTool = false;
 		if (const UScrubbyGrabSyncComponent* GrabComp = Candidate->FindComponentByClass<UScrubbyGrabSyncComponent>())
@@ -477,6 +600,25 @@ APawn* UScrubbyPuppetBehaviorComponent::FindBestToolHolderTarget() const
 	return BestToolHolder ? BestToolHolder : FallbackPawn;
 }
 
+void UScrubbyPuppetBehaviorComponent::StartDirectAttack(APawn* TargetPawn)
+{
+	if (!HasOwnerAuthority())
+	{
+		return;
+	}
+
+	SetPlayingAttackStrikeOnServer(true);
+	SetPuppetPhaseOnServer(EScrubbyPuppetPhase::TugOfWar);
+
+	if (AScrubbyGhostCharacter* Ghost = GetOwningGhost())
+	{
+		if (IsValid(TargetPawn))
+		{
+			Ghost->ApplyAttackHitToTarget(TargetPawn);
+		}
+	}
+}
+
 void UScrubbyPuppetBehaviorComponent::StartTugOfWar(APawn* TargetPawn)
 {
 	if (!HasOwnerAuthority() || !IsValid(TargetPawn))
@@ -485,6 +627,7 @@ void UScrubbyPuppetBehaviorComponent::StartTugOfWar(APawn* TargetPawn)
 		return;
 	}
 
+	SetPlayingAttackStrikeOnServer(false);
 	ActiveTugTarget = TargetPawn;
 	const float ZoneWidth = IsSoloSession() ? SoloZoneWidth : CoopZoneWidth;
 	const float Center = FMath::FRandRange(0.25f, 0.75f);
@@ -534,6 +677,35 @@ void UScrubbyPuppetBehaviorComponent::ResolveTugOfWar(bool bPlayerWon, bool bApp
 	}
 
 	Multicast_OnTugResolved(TargetPawn, bPlayerWon);
+
+	if (!bPlayerWon && bApplyLossPenalty)
+	{
+		PhaseStartTime = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+		SetPlayingAttackStrikeOnServer(true);
+		if (AScrubbyGhostCharacter* Ghost = GetOwningGhost())
+		{
+			Ghost->SetGhostState(EScrubbyGhostState::Attack);
+			Ghost->SetAttackPhase(EScrubbyGhostAttackPhase::Hit);
+		}
+		return;
+	}
+
+	SetPlayingAttackStrikeOnServer(false);
+
+	if (bPlayerWon)
+	{
+		if (AScrubbyGhostCharacter* Ghost = GetOwningGhost())
+		{
+			if (Ghost->GetCurrentGhostState() != EScrubbyGhostState::Stunned)
+			{
+				Ghost->SetAttackPhase(EScrubbyGhostAttackPhase::None);
+				Ghost->StunGhost();
+			}
+		}
+		SetPuppetPhaseOnServer(EScrubbyPuppetPhase::RetreatCooldown, false);
+		return;
+	}
+
 	SetPuppetPhaseOnServer(EScrubbyPuppetPhase::RetreatCooldown);
 }
 
@@ -546,12 +718,137 @@ bool UScrubbyPuppetBehaviorComponent::IsSoloSession() const
 
 void UScrubbyPuppetBehaviorComponent::OnRep_PuppetPhase(EScrubbyPuppetPhase OldPhase)
 {
+	if (AScrubbyGhostCharacter* Ghost = GetOwningGhost())
+	{
+		Ghost->RefreshGazeFreezeVisuals();
+	}
+
 	OnPuppetPhaseChanged.Broadcast(PuppetPhase, OldPhase);
 }
 
 void UScrubbyPuppetBehaviorComponent::OnRep_SkillCheckState()
 {
+	UpdateLocalPlayerQTELock();
+	DrawDebugQTEOnScreen();
 	OnSkillCheckUpdated.Broadcast(SkillCheckState);
+}
+
+void UScrubbyPuppetBehaviorComponent::OnRep_PlayingAttackStrike()
+{
+	if (AScrubbyGhostCharacter* Ghost = GetOwningGhost())
+	{
+		Ghost->RefreshGazeFreezeVisuals();
+	}
+}
+
+void UScrubbyPuppetBehaviorComponent::SetPlayingAttackStrikeOnServer(bool bNewPlaying)
+{
+	if (!HasOwnerAuthority() || bPlayingAttackStrike == bNewPlaying)
+	{
+		return;
+	}
+
+	bPlayingAttackStrike = bNewPlaying;
+	OnRep_PlayingAttackStrike();
+}
+
+void UScrubbyPuppetBehaviorComponent::UpdateLocalPlayerQTELock()
+{
+	const bool bShouldLock = bForceTargetFacePuppetDuringQTE
+		&& SkillCheckState.bActive
+		&& IsValid(SkillCheckState.TargetPawn)
+		&& SkillCheckState.TargetPawn->IsLocallyControlled();
+
+	if (!bShouldLock)
+	{
+		ReleaseLocalPlayerQTELock();
+		return;
+	}
+
+	APlayerController* TargetPC = Cast<APlayerController>(SkillCheckState.TargetPawn->GetController());
+	if (!TargetPC)
+	{
+		ReleaseLocalPlayerQTELock();
+		return;
+	}
+
+	if (bLocalInputLocked && LockedLocalPC.Get() == TargetPC)
+	{
+		SetComponentTickEnabled(true);
+		return;
+	}
+
+	if (bLocalInputLocked && LockedLocalPC.Get() != TargetPC)
+	{
+		ReleaseLocalPlayerQTELock();
+	}
+
+	TargetPC->SetIgnoreMoveInput(true);
+	TargetPC->SetIgnoreLookInput(true);
+	LockedLocalPC = TargetPC;
+	bLocalInputLocked = true;
+	SetComponentTickEnabled(true);
+}
+
+void UScrubbyPuppetBehaviorComponent::ReleaseLocalPlayerQTELock()
+{
+	if (bLocalInputLocked)
+	{
+		if (APlayerController* PC = LockedLocalPC.Get())
+		{
+			PC->SetIgnoreMoveInput(false);
+			PC->SetIgnoreLookInput(false);
+		}
+		LockedLocalPC.Reset();
+		bLocalInputLocked = false;
+	}
+
+	SetComponentTickEnabled(false);
+}
+
+void UScrubbyPuppetBehaviorComponent::DrawDebugQTEOnScreen() const
+{
+#if !UE_BUILD_SHIPPING
+	if (!bShowDebugQTEOnScreen || !GEngine)
+	{
+		return;
+	}
+
+	if (!SkillCheckState.bActive || !IsValid(SkillCheckState.TargetPawn) || !SkillCheckState.TargetPawn->IsLocallyControlled())
+	{
+		return;
+	}
+
+	constexpr int32 BarWidth = 20;
+	const int32 CursorIdx = FMath::Clamp(FMath::RoundToInt(SkillCheckState.CursorPosition * (BarWidth - 1)), 0, BarWidth - 1);
+	const int32 ZoneStartIdx = FMath::Clamp(FMath::FloorToInt(SkillCheckState.ZoneStart * (BarWidth - 1)), 0, BarWidth - 1);
+	const int32 ZoneEndIdx = FMath::Clamp(FMath::CeilToInt(SkillCheckState.ZoneEnd * (BarWidth - 1)), 0, BarWidth - 1);
+
+	FString Bar;
+	Bar.Reserve(BarWidth);
+	for (int32 i = 0; i < BarWidth; ++i)
+	{
+		if (i == CursorIdx)
+		{
+			Bar.AppendChar(TEXT('|'));
+		}
+		else if (i >= ZoneStartIdx && i <= ZoneEndIdx)
+		{
+			Bar.AppendChar(TEXT('='));
+		}
+		else
+		{
+			Bar.AppendChar(TEXT('-'));
+		}
+	}
+
+	const uint64 MsgKey = static_cast<uint64>(GetUniqueID()) + 910000ULL;
+	const FString Msg = FString::Printf(
+		TEXT("PUPPET QTE [%s] %.1fs - Press QTE Key!"),
+		*Bar,
+		SkillCheckState.TimeRemaining);
+	GEngine->AddOnScreenDebugMessage(MsgKey, 0.25f, FColor::Yellow, Msg);
+#endif
 }
 
 void UScrubbyPuppetBehaviorComponent::Multicast_OnTugResolved_Implementation(APawn* TargetPawn, bool bPlayerWon)

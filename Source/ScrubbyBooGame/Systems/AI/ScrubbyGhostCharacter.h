@@ -11,6 +11,7 @@
 
 class UGazeDetectionComponent;
 class UScrubbyGhostBehaviorBase;
+class AScrubbyGhostTerritoryVolume;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnScrubbyGhostStateChanged, EScrubbyGhostState, NewState, EScrubbyGhostState, OldState);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnScrubbyGhostAttackPhaseChanged, EScrubbyGhostAttackPhase, NewPhase);
@@ -159,6 +160,9 @@ public:
 	/** Called by UGazeDetectionComponent on server and clients when watched state changes. */
 	void HandleGazeFreezeChanged(bool bNowWatched);
 
+	/** Re-evaluates gaze-freeze pause state on the mesh and movement component. */
+	void RefreshGazeFreezeVisuals();
+
 	/** Overridable filter checking if this ghost can target Candidate (default: valid player-controlled Pawn). */
 	UFUNCTION(BlueprintNativeEvent, BlueprintPure, Category = "ScrubbyBoo|AI")
 	bool BP_CanTargetActor(const AActor* Candidate) const;
@@ -176,6 +180,26 @@ public:
 
 	/** Returns whether patrol waypoints should be visited in random order instead of sequentially. */
 	bool ShouldRandomizePatrolOrder() const { return bRandomizePatrolOrder; }
+
+	/** Returns true when this ghost is constrained to a level-placed TerritoryVolume. */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|AI|Territory")
+	bool HasTerritoryBound() const;
+
+	/** Returns the optional territory bounds constraining this ghost (nullptr = free-roaming across the map). */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|AI|Territory")
+	AScrubbyGhostTerritoryVolume* GetTerritoryVolume() const { return TerritoryVolume; }
+
+	/** Returns true when WorldPoint is inside TerritoryVolume (always true if no TerritoryVolume is assigned). */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|AI|Territory")
+	bool IsPointInsideTerritory(const FVector& WorldPoint) const;
+
+	/** Clamps WorldPoint to TerritoryVolume bounds (returns WorldPoint unchanged if no TerritoryVolume is assigned). */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|AI|Territory")
+	FVector ClampPointToTerritory(const FVector& WorldPoint) const;
+
+	/** Picks a random NavMesh-reachable point inside TerritoryVolume (returns false if no territory is assigned). */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|AI|Territory")
+	bool GetRandomPointInTerritory(FVector& OutLocation) const;
 
 	/** Server-only timestamp when the current Stunned state ends. */
 	double GetStunEndTime() const { return StunEndTime; }
@@ -213,6 +237,10 @@ protected:
 	/** DataAsset defining this ghost variant's speeds, ranges, attack timings, and stun rules. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|AI")
 	TObjectPtr<UGhostConfigDataAsset> GhostConfig;
+
+	/** Optional room/area territory volume constraining where this ghost roams and chases. Leave empty to roam freely around the map. */
+	UPROPERTY(EditInstanceOnly, BlueprintReadOnly, Category = "ScrubbyBoo|AI|Territory")
+	TObjectPtr<AScrubbyGhostTerritoryVolume> TerritoryVolume;
 
 	/** Optional level waypoints (e.g., TargetPoints) for room-to-room patrolling. Falls back to random NavMesh if empty. */
 	UPROPERTY(EditInstanceOnly, BlueprintReadOnly, Category = "ScrubbyBoo|AI|Patrol")
@@ -361,7 +389,6 @@ private:
 	void ApplyGhostPhysicsPropCollisionRules();
 	void ApplyDisabledStateVisuals(bool bDisabled);
 	void ApplyMovementSpeedForState(EScrubbyGhostState InState);
-	void RefreshGazeFreezeVisuals();
 	void HandleStunDurationFinished();
 
 	EScrubbyGhostState CachedPreviousState = EScrubbyGhostState::Idle;

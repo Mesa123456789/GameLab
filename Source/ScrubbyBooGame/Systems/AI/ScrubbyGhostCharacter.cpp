@@ -14,6 +14,7 @@
 #include "Systems/AI/GazeDetectionComponent.h"
 #include "Systems/AI/ScrubbyGhostAIController.h"
 #include "Systems/AI/ScrubbyGhostBehaviorBase.h"
+#include "Systems/AI/ScrubbyGhostTerritoryVolume.h"
 #include "Systems/Cleaning/ScrubbyCleaningToolComponent.h"
 #include "Systems/Player/ScrubbyDurabilityComponent.h"
 
@@ -486,6 +487,14 @@ bool AScrubbyGhostCharacter::ShouldFreezeCurrentState() const
 		return false;
 	}
 
+	if (const UScrubbyGhostBehaviorBase* BehaviorComp = FindComponentByClass<UScrubbyGhostBehaviorBase>())
+	{
+		if (BehaviorComp->ShouldBlockGazeFreeze())
+		{
+			return false;
+		}
+	}
+
 	if (CurrentGhostState == EScrubbyGhostState::Attack || CurrentGhostState == EScrubbyGhostState::JumpScare)
 	{
 		if (const UGazeDetectionComponent* GazeComp = FindComponentByClass<UGazeDetectionComponent>())
@@ -518,6 +527,7 @@ void AScrubbyGhostCharacter::OnRep_GhostState()
 
 void AScrubbyGhostCharacter::OnRep_AttackPhase()
 {
+	RefreshGazeFreezeVisuals();
 	OnGhostAttackPhaseChanged.Broadcast(CurrentAttackPhase);
 	BP_OnAttackPhaseChanged(CurrentAttackPhase);
 }
@@ -779,6 +789,26 @@ float AScrubbyGhostCharacter::GetAttackWarningDuration() const { return GhostCon
 float AScrubbyGhostCharacter::GetAttackHitDuration() const { return GhostConfig ? GhostConfig->AttackHitDuration : 0.25f; }
 float AScrubbyGhostCharacter::GetAttackRecoveryDuration() const { return GhostConfig ? GhostConfig->AttackRecoveryDuration : 1.4f; }
 float AScrubbyGhostCharacter::GetCooldownStalkDistance() const { return GhostConfig ? GhostConfig->CooldownStalkDistance : 280.0f; }
+
+bool AScrubbyGhostCharacter::HasTerritoryBound() const
+{
+	return IsValid(TerritoryVolume);
+}
+
+bool AScrubbyGhostCharacter::IsPointInsideTerritory(const FVector& WorldPoint) const
+{
+	return !IsValid(TerritoryVolume) || TerritoryVolume->IsPointInsideTerritory(WorldPoint);
+}
+
+FVector AScrubbyGhostCharacter::ClampPointToTerritory(const FVector& WorldPoint) const
+{
+	return IsValid(TerritoryVolume) ? TerritoryVolume->ClampPointToTerritory(WorldPoint) : WorldPoint;
+}
+
+bool AScrubbyGhostCharacter::GetRandomPointInTerritory(FVector& OutLocation) const
+{
+	return IsValid(TerritoryVolume) && TerritoryVolume->GetRandomReachablePointInTerritory(OutLocation);
+}
 
 bool AScrubbyGhostCharacter::BP_CanTargetActor_Implementation(const AActor* Candidate) const
 {
