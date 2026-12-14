@@ -4,10 +4,12 @@
 
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
+#include "Engine/EngineTypes.h"
 #include "ScrubbyRevivalComponent.generated.h"
 
 class AActor;
 class AScrubbyDownedBodyBase;
+class UMaterialInterface;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnScrubbySpiritFormChanged, bool, bInSpiritForm);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnScrubbySpiritKnockTriggered, FVector, KnockLocation);
@@ -78,6 +80,10 @@ protected:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Revival", meta = (ClampMin = "50.0"))
 	float SpiritKnockMaxDistanceCm = 450.0f;
 
+	/** Overlay material applied to other Spirit players' meshes when viewed by a local player who is also in Spirit Form. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Revival")
+	TObjectPtr<UMaterialInterface> SpiritOverlayMaterial = nullptr;
+
 	/** Replicated Spirit Form status. */
 	UPROPERTY(ReplicatedUsing = OnRep_IsInSpiritForm, BlueprintReadOnly, Category = "ScrubbyBoo|Revival")
 	bool bIsInSpiritForm = false;
@@ -112,8 +118,16 @@ private:
 	UFUNCTION()
 	void HandleOwnerRagdollChanged(bool bNewRagdolled);
 
+	void ApplySpiritFormPawnVisuals(bool bInSpirit, bool bLocalViewerIsSpirit);
+	static void RefreshAllSpiritVisualsForLocalViewer(UWorld* World);
 	bool HasOwnerAuthority() const;
 	bool IsOwnerLocallyControlled() const;
 
 	TWeakObjectPtr<AScrubbyDownedBodyBase> ActiveReviveTarget;
+	TObjectPtr<UMaterialInterface> SavedOverlayMaterial = nullptr;
+	bool bHasSavedSpiritCollision = false;
+	ECollisionEnabled::Type SavedMeshCollisionEnabled = ECollisionEnabled::QueryAndPhysics;
+	ECollisionResponse SavedCapsulePawnResponse = ECR_Block;
+	ECollisionResponse SavedCapsulePhysicsBodyResponse = ECR_Block;
+	ECollisionResponse SavedCapsuleVisibilityResponse = ECR_Block;
 };

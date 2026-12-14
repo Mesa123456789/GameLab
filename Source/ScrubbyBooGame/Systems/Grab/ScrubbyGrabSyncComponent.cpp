@@ -3,6 +3,7 @@
 #include "Systems/Grab/ScrubbyGrabSyncComponent.h"
 
 #include "Components/PrimitiveComponent.h"
+#include "Components/SkeletalMeshComponent.h"
 #include "Engine/OverlapResult.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
@@ -20,6 +21,7 @@
 #include "Shared/ScrubbyGrabbableInterface.h"
 #include "Shared/ScrubbyImpactableInterface.h"
 #include "Systems/Grab/ScrubbyGrabRegistrySubsystem.h"
+#include "Systems/Player/ScrubbyDurabilityComponent.h"
 #include "Systems/Player/ScrubbyPlayerBase.h"
 
 DECLARE_CYCLE_STAT(TEXT("GrabSync Tick"), STAT_ScrubbyGrabSyncTick, STATGROUP_ScrubbyBoo);
@@ -27,6 +29,21 @@ DECLARE_CYCLE_STAT(TEXT("GrabSync SwingImpacts"), STAT_ScrubbyGrabSwingImpacts, 
 
 namespace
 {
+	bool IsPrimitiveSimulatingAnyPhysics(const UPrimitiveComponent* Prim)
+	{
+		if (!IsValid(Prim))
+		{
+			return false;
+		}
+
+		if (const USkeletalMeshComponent* SkelMesh = Cast<USkeletalMeshComponent>(Prim))
+		{
+			return SkelMesh->IsAnySimulatingPhysics() || SkelMesh->IsSimulatingPhysics();
+		}
+
+		return Prim->IsSimulatingPhysics();
+	}
+
 	void RefreshHeldGeometryCacheIfNeeded(const AActor* HeldActor, FScrubbyHeldGeometryCache& Cache)
 	{
 		if (!IsValid(HeldActor))
@@ -1519,6 +1536,15 @@ void UScrubbyGrabSyncComponent::Server_RequestGrab_Implementation(EScrubbyHandSi
 		}
 	}
 
+	if (const UScrubbyDurabilityComponent* DurComp = OwnerPawn->FindComponentByClass<UScrubbyDurabilityComponent>())
+	{
+		if (DurComp->IsSoulDetached())
+		{
+			Client_NotifyGrabRejected(Hand, TargetActor, TEXT("Cannot grab while in Spirit Form."));
+			return;
+		}
+	}
+
 	if (!IsValid(TargetActor) || TargetActor == OwnerPawn)
 	{
 		UE_LOG(LogScrubbyBooGame, Warning, TEXT("Grab rejected for %s: Invalid grab target (%s)."),
@@ -1612,64 +1638,119 @@ void UScrubbyGrabSyncComponent::Server_RequestGrab_Implementation(EScrubbyHandSi
 	if (ResolvedHoldMode == EScrubbyHoldMode::PhysicsDrag && bEnableServerPhysicsDrag)
 	{
 		UPrimitiveComponent* DragComp = FindPhysicsPrimitive(TargetActor, TargetComponent);
-		if (DragComp && DragComp->IsSimulatingPhysics())
+		if (DragComp && IsPrimitiveSimulatingAnyPhysics(DragComp))
 		{
 			if (UPhysicsHandleComponent* Handle = EnsureServerPhysicsHandle(Hand))
 			{
-				// Preserve horizontal lever arm (GripPoint / HandleGrab / closest rim point) so pulling generates
-				// natural yaw torque for spinning and slingshotting, while anchoring Z at DragComp's Z so floor
-				// dragging still produces zero upward lift.
-				FVector GrabLoc = DragComp->GetComponentLocation();
-				const float AnchorZ = GrabLoc.Z;
-				bool bFoundHorizontalAnchor = false;
-
-				if (IsValid(TargetComponent) && TargetComponent->GetOwner() == TargetActor && TargetComponent != DragComp)
+				if (USkeletalMeshComponent* DragSkel = Cast<USkeletalMeshComponent>(DragComp))
 				{
-					GrabLoc = TargetComponent->GetComponentLocation();
-					bFoundHorizontalAnchor = true;
-				}
-				else
-				{
-					static const FName GripPointName(TEXT("GripPoint"));
-					static const FName HandleGrabName(TEXT("HandleGrab"));
-					USceneComponent* FallbackHandleComp = nullptr;
-
-					for (UActorComponent* Comp : TargetActor->GetComponents())
+					FName TargetBone = NAME_None;
+					if (IsValid(OwnerPawn))
 					{
-						if (USceneComponent* SceneComp = Cast<USceneComponent>(Comp))
+						const FVector TraceStart = OwnerPawn->GetPawnViewLocation();
+						const FVector TraceEnd = TraceStart + (OwnerPawn->GetBaseAimRotation().Vector() * (MaxGrabReachDistance * 1.6f));
+						FHitResult BoneHit;
+						FCollisionQueryParams TraceParams(SCENE_QUERY_STAT(ScrubbyRagdollBoneGrab), false, OwnerPawn);
+						if (DragSkel->LineTraceComponent(BoneHit, TraceStart, TraceEnd, TraceParams) && !BoneHit.BoneName.IsNone())
 						{
-							if (SceneComp->GetFName() == GripPointName)
+							if (DragSkel->IsSimulatingPhysics(BoneHit.BoneName))
 							{
-								GrabLoc = SceneComp->GetComponentLocation();
-								bFoundHorizontalAnchor = true;
-								break;
+								TargetBone = BoneHit.BoneName;
 							}
-							if (!FallbackHandleComp && SceneComp->GetFName() == HandleGrabName)
+						}
+
+						if (TargetBone.IsNone())
+						{
+							const FName ClosestBone = DragSkel->FindClosestBone(TraceStart + (OwnerPawn->GetBaseAimRotation().Vector() * FMath::Min(MaxGrabReachDistance * 0.6f, 120.0f)));
+							if (!ClosestBone.IsNone() && DragSkel->IsSimulatingPhysics(ClosestBone))
 							{
-								FallbackHandleComp = SceneComp;
+								TargetBone = ClosestBone;
 							}
 						}
 					}
 
-					if (!bFoundHorizontalAnchor && FallbackHandleComp)
+					if (TargetBone.IsNone())
 					{
-						GrabLoc = FallbackHandleComp->GetComponentLocation();
+						static const FName PelvisName(TEXT("pelvis"));
+						if (DragSkel->DoesSocketExist(PelvisName) && DragSkel->IsSimulatingPhysics(PelvisName))
+						{
+							TargetBone = PelvisName;
+						}
+						else if (DragSkel->GetNumBones() > 0)
+						{
+							const FName RootBone = DragSkel->GetBoneName(0);
+							if (DragSkel->IsSimulatingPhysics(RootBone))
+							{
+								TargetBone = RootBone;
+							}
+						}
+					}
+
+					HandState.GrabBoneName = TargetBone;
+					const FVector BoneLoc = !TargetBone.IsNone()
+						? DragSkel->GetBoneLocation(TargetBone)
+						: DragSkel->GetComponentLocation();
+					DragSkel->WakeRigidBody(TargetBone);
+					Handle->GrabComponentAtLocation(DragSkel, TargetBone, BoneLoc);
+					HandState.HeldComponent = DragSkel;
+				}
+				else
+				{
+					// Preserve horizontal lever arm (GripPoint / HandleGrab / closest rim point) so pulling generates
+					// natural yaw torque for spinning and slingshotting, while anchoring Z at DragComp's Z so floor
+					// dragging still produces zero upward lift.
+					FVector GrabLoc = DragComp->GetComponentLocation();
+					const float AnchorZ = GrabLoc.Z;
+					bool bFoundHorizontalAnchor = false;
+
+					if (IsValid(TargetComponent) && TargetComponent->GetOwner() == TargetActor && TargetComponent != DragComp)
+					{
+						GrabLoc = TargetComponent->GetComponentLocation();
 						bFoundHorizontalAnchor = true;
 					}
-				}
-
-				if (!bFoundHorizontalAnchor && IsValid(OwnerPawn))
-				{
-					FVector ClosestPoint = GrabLoc;
-					if (DragComp->GetClosestPointOnCollision(OwnerPawn->GetActorLocation(), ClosestPoint, HandState.GrabBoneName) >= 0.0f)
+					else
 					{
-						GrabLoc = ClosestPoint;
-					}
-				}
+						static const FName GripPointName(TEXT("GripPoint"));
+						static const FName HandleGrabName(TEXT("HandleGrab"));
+						USceneComponent* FallbackHandleComp = nullptr;
 
-				GrabLoc.Z = AnchorZ;
-				Handle->GrabComponentAtLocation(DragComp, HandState.GrabBoneName, GrabLoc);
-				HandState.HeldComponent = DragComp;
+						for (UActorComponent* Comp : TargetActor->GetComponents())
+						{
+							if (USceneComponent* SceneComp = Cast<USceneComponent>(Comp))
+							{
+								if (SceneComp->GetFName() == GripPointName)
+								{
+									GrabLoc = SceneComp->GetComponentLocation();
+									bFoundHorizontalAnchor = true;
+									break;
+								}
+								if (!FallbackHandleComp && SceneComp->GetFName() == HandleGrabName)
+								{
+									FallbackHandleComp = SceneComp;
+								}
+							}
+						}
+
+						if (!bFoundHorizontalAnchor && FallbackHandleComp)
+						{
+							GrabLoc = FallbackHandleComp->GetComponentLocation();
+							bFoundHorizontalAnchor = true;
+						}
+					}
+
+					if (!bFoundHorizontalAnchor && IsValid(OwnerPawn))
+					{
+						FVector ClosestPoint = GrabLoc;
+						if (DragComp->GetClosestPointOnCollision(OwnerPawn->GetActorLocation(), ClosestPoint, HandState.GrabBoneName) >= 0.0f)
+						{
+							GrabLoc = ClosestPoint;
+						}
+					}
+
+					GrabLoc.Z = AnchorZ;
+					Handle->GrabComponentAtLocation(DragComp, HandState.GrabBoneName, GrabLoc);
+					HandState.HeldComponent = DragComp;
+				}
 			}
 		}
 	}
@@ -1775,7 +1856,14 @@ void UScrubbyGrabSyncComponent::Server_UpdatePhysicsDragTarget_Implementation(ES
 	}
 
 	const FVector PawnLocation = OwnerPawn->GetActorLocation();
-	const FVector GrabbedLocation = GrabbedComp->GetComponentLocation();
+	FVector GrabbedLocation = GrabbedComp->GetComponentLocation();
+	if (const USkeletalMeshComponent* DragSkel = Cast<USkeletalMeshComponent>(GrabbedComp))
+	{
+		if (!HandState.GrabBoneName.IsNone())
+		{
+			GrabbedLocation = DragSkel->GetBoneLocation(HandState.GrabBoneName);
+		}
+	}
 	if (FVector::DistSquared(PawnLocation, GrabbedLocation) > FMath::Square(MaxPhysicsDragDistance * 1.5f))
 	{
 		ReleaseHandOnServer(Hand);
@@ -1998,14 +2086,14 @@ UPrimitiveComponent* UScrubbyGrabSyncComponent::FindPhysicsPrimitive(AActor* Tar
 		return nullptr;
 	}
 
-	if (IsValid(PreferredComponent) && PreferredComponent->GetOwner() == TargetActor && PreferredComponent->IsSimulatingPhysics())
+	if (IsValid(PreferredComponent) && PreferredComponent->GetOwner() == TargetActor && IsPrimitiveSimulatingAnyPhysics(PreferredComponent))
 	{
 		return PreferredComponent;
 	}
 
 	if (UPrimitiveComponent* RootPrim = Cast<UPrimitiveComponent>(TargetActor->GetRootComponent()))
 	{
-		if (RootPrim->IsSimulatingPhysics())
+		if (IsPrimitiveSimulatingAnyPhysics(RootPrim))
 		{
 			return RootPrim;
 		}
@@ -2015,7 +2103,7 @@ UPrimitiveComponent* UScrubbyGrabSyncComponent::FindPhysicsPrimitive(AActor* Tar
 	{
 		if (UPrimitiveComponent* Prim = Cast<UPrimitiveComponent>(Comp))
 		{
-			if (Prim->IsSimulatingPhysics())
+			if (IsPrimitiveSimulatingAnyPhysics(Prim))
 			{
 				return Prim;
 			}
@@ -2148,7 +2236,10 @@ void UScrubbyGrabSyncComponent::SyncHeldActorPhysicsForHand(EScrubbyHandSide Han
 	{
 		AActor* HeldActor = NewState.HeldActor.Get();
 		AActor* OwnerActor = GetOwner();
-		const bool bHasGrabbableInterface = (FindGrabbableInterfaceObject(HeldActor) != nullptr);
+		UObject* InterfaceObj = FindGrabbableInterfaceObject(HeldActor);
+		const bool bHasGrabbableInterface = (InterfaceObj != nullptr);
+		const bool bManagesOwnPhysics = bHasGrabbableInterface
+			&& IScrubbyGrabbableInterface::Execute_ManagesOwnHeldPhysics(InterfaceObj);
 
 		for (UActorComponent* Comp : HeldActor->GetComponents())
 		{
@@ -2160,7 +2251,7 @@ void UScrubbyGrabSyncComponent::SyncHeldActorPhysicsForHand(EScrubbyHandSide Han
 
 			const bool bIsMovableRoot = (Prim == HeldActor->GetRootComponent()) && (Prim->Mobility == EComponentMobility::Movable);
 			const TWeakObjectPtr<UPrimitiveComponent> WeakPrim(Prim);
-			if (bDisableHeldActorPhysics)
+			if (!bManagesOwnPhysics && bDisableHeldActorPhysics)
 			{
 				if (!SavedPhysicsStates.Contains(WeakPrim))
 				{
@@ -2175,7 +2266,7 @@ void UScrubbyGrabSyncComponent::SyncHeldActorPhysicsForHand(EScrubbyHandSide Han
 				}
 			}
 
-			if (bDisableHeldActorSolidCollision)
+			if (!bManagesOwnPhysics && bDisableHeldActorSolidCollision)
 			{
 				const ECollisionEnabled::Type CurrentCol = Prim->GetCollisionEnabled();
 				if (CurrentCol == ECollisionEnabled::QueryAndPhysics || CurrentCol == ECollisionEnabled::PhysicsOnly)
@@ -2295,6 +2386,10 @@ void UScrubbyGrabSyncComponent::RestorePhysicsForReleasedActor(AActor* ReleasedA
 		}
 	}
 
+	UObject* ReleaseInterfaceObj = FindGrabbableInterfaceObject(ReleasedActor);
+	const bool bManagesOwnPhysics = ReleaseInterfaceObj
+		&& IScrubbyGrabbableInterface::Execute_ManagesOwnHeldPhysics(ReleaseInterfaceObj);
+
 	for (UActorComponent* Comp : ReleasedActor->GetComponents())
 	{
 		UPrimitiveComponent* Prim = Cast<UPrimitiveComponent>(Comp);
@@ -2306,6 +2401,11 @@ void UScrubbyGrabSyncComponent::RestorePhysicsForReleasedActor(AActor* ReleasedA
 		if (OwnerActor)
 		{
 			Prim->IgnoreActorWhenMoving(OwnerActor, false);
+		}
+
+		if (bManagesOwnPhysics)
+		{
+			continue;
 		}
 
 		const TWeakObjectPtr<UPrimitiveComponent> WeakPrim(Prim);

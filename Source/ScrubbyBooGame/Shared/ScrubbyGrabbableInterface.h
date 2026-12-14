@@ -30,6 +30,10 @@ public:
 	UFUNCTION(BlueprintNativeEvent, BlueprintCallable, Category = "ScrubbyBoo|Grab")
 	bool AllowsMultiPlayerGrab() const;
 
+	/** Returns true when this actor manages its own physics/collision while held (e.g., carried ragdoll with dangling limbs). */
+	UFUNCTION(BlueprintNativeEvent, BlueprintCallable, Category = "ScrubbyBoo|Grab")
+	bool ManagesOwnHeldPhysics() const;
+
 	/** Server notification fired after GrabberPawn acquires this actor with the given hand. */
 	UFUNCTION(BlueprintNativeEvent, BlueprintCallable, Category = "ScrubbyBoo|Grab")
 	void OnServerGrabbed(APawn* GrabberPawn, EScrubbyHandSide Hand, int32 TotalHandsOnActor);

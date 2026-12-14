@@ -17,6 +17,7 @@
 #include "Systems/Grab/ScrubbyGrabSyncComponent.h"
 #include "Systems/Input/ScrubbyInputComponent.h"
 #include "Systems/Input/ScrubbyInputTypes.h"
+#include "Systems/Player/ScrubbyDurabilityComponent.h"
 #include "Systems/Settings/ScrubbySettingsSubsystem.h"
 #include "TimerManager.h"
 #include "UserSettings/EnhancedInputUserSettings.h"
@@ -158,6 +159,17 @@ UScrubbySettingsSubsystem* UScrubbyInteractionComponent::GetSettingsSubsystem() 
 
 bool UScrubbyInteractionComponent::IsInteractionBlockedByInputState() const
 {
+	if (const AActor* OwnerActor = GetOwner())
+	{
+		if (const UScrubbyDurabilityComponent* DurComp = OwnerActor->FindComponentByClass<UScrubbyDurabilityComponent>())
+		{
+			if (DurComp->IsSoulDetached())
+			{
+				return true;
+			}
+		}
+	}
+
 	if (!bDisableWhileUIOpen)
 	{
 		return false;

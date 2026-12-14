@@ -2,8 +2,15 @@
 
 #include "Systems/Revival/ScrubbyRevivalComponent.h"
 
+#include "Components/CapsuleComponent.h"
+#include "Components/SkeletalMeshComponent.h"
 #include "Engine/World.h"
+#include "GameFramework/Character.h"
+#include "GameFramework/GameStateBase.h"
 #include "GameFramework/Pawn.h"
+#include "GameFramework/PlayerController.h"
+#include "GameFramework/PlayerState.h"
+#include "Materials/MaterialInterface.h"
 #include "Net/UnrealNetwork.h"
 #include "Systems/AI/ScrubbyGhostCharacter.h"
 #include "Systems/AI/ScrubbyNoblemanBehaviorComponent.h"
@@ -44,6 +51,11 @@ void UScrubbyRevivalComponent::BeginPlay()
 				PlayerBase->OnRagdollStateChanged.AddUniqueDynamic(this, &UScrubbyRevivalComponent::HandleOwnerRagdollChanged);
 			}
 		}
+	}
+
+	if (bIsInSpiritForm || IsOwnerLocallyControlled())
+	{
+		RefreshAllSpiritVisualsForLocalViewer(GetWorld());
 	}
 }
 
@@ -213,7 +225,133 @@ void UScrubbyRevivalComponent::HandleOwnerRagdollChanged(bool bNewRagdolled)
 
 void UScrubbyRevivalComponent::OnRep_IsInSpiritForm()
 {
+	RefreshAllSpiritVisualsForLocalViewer(GetWorld());
 	OnSpiritFormChanged.Broadcast(bIsInSpiritForm);
+}
+
+void UScrubbyRevivalComponent::RefreshAllSpiritVisualsForLocalViewer(UWorld* World)
+{
+	if (!World)
+	{
+		return;
+	}
+
+	bool bLocalViewerIsSpirit = false;
+	for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It)
+	{
+		const APlayerController* PC = It->Get();
+		if (PC && PC->IsLocalController())
+		{
+			if (const APawn* LocalPawn = PC->GetPawn())
+			{
+				if (const UScrubbyRevivalComponent* LocalRevival = LocalPawn->FindComponentByClass<UScrubbyRevivalComponent>())
+				{
+					bLocalViewerIsSpirit = LocalRevival->IsInSpiritForm();
+				}
+			}
+			break;
+		}
+	}
+
+	if (const AGameStateBase* GS = World->GetGameState())
+	{
+		for (const APlayerState* PS : GS->PlayerArray)
+		{
+			if (const APawn* PlayerPawn = PS ? PS->GetPawn() : nullptr)
+			{
+				if (UScrubbyRevivalComponent* RevivalComp = PlayerPawn->FindComponentByClass<UScrubbyRevivalComponent>())
+				{
+					RevivalComp->ApplySpiritFormPawnVisuals(RevivalComp->IsInSpiritForm(), bLocalViewerIsSpirit);
+				}
+			}
+		}
+		return;
+	}
+
+	for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It)
+	{
+		const APlayerController* PC = It->Get();
+		if (const APawn* PlayerPawn = PC ? PC->GetPawn() : nullptr)
+		{
+			if (UScrubbyRevivalComponent* RevivalComp = PlayerPawn->FindComponentByClass<UScrubbyRevivalComponent>())
+			{
+				RevivalComp->ApplySpiritFormPawnVisuals(RevivalComp->IsInSpiritForm(), bLocalViewerIsSpirit);
+			}
+		}
+	}
+}
+
+void UScrubbyRevivalComponent::ApplySpiritFormPawnVisuals(bool bInSpirit, bool bLocalViewerIsSpirit)
+{
+	ACharacter* OwnerChar = Cast<ACharacter>(GetOwner());
+	if (!OwnerChar)
+	{
+		return;
+	}
+
+	USkeletalMeshComponent* MeshComp = OwnerChar->GetMesh();
+	UCapsuleComponent* CapsuleComp = OwnerChar->GetCapsuleComponent();
+
+	if (bInSpirit)
+	{
+		if (!bHasSavedSpiritCollision)
+		{
+			if (MeshComp)
+			{
+				SavedMeshCollisionEnabled = MeshComp->GetCollisionEnabled();
+				SavedOverlayMaterial = MeshComp->GetOverlayMaterial();
+			}
+			if (CapsuleComp)
+			{
+				SavedCapsulePawnResponse = CapsuleComp->GetCollisionResponseToChannel(ECC_Pawn);
+				SavedCapsulePhysicsBodyResponse = CapsuleComp->GetCollisionResponseToChannel(ECC_PhysicsBody);
+				SavedCapsuleVisibilityResponse = CapsuleComp->GetCollisionResponseToChannel(ECC_Visibility);
+			}
+			bHasSavedSpiritCollision = true;
+		}
+
+		if (MeshComp)
+		{
+			const bool bShowAsGhostToLocalSpirit = bLocalViewerIsSpirit && !IsOwnerLocallyControlled();
+			if (bShowAsGhostToLocalSpirit)
+			{
+				MeshComp->SetHiddenInGame(false, true);
+				MeshComp->SetVisibility(true, true);
+				MeshComp->SetOverlayMaterial(SpiritOverlayMaterial);
+			}
+			else
+			{
+				MeshComp->SetHiddenInGame(true, true);
+				MeshComp->SetVisibility(false, true);
+				MeshComp->SetOverlayMaterial(nullptr);
+			}
+			MeshComp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		}
+
+		if (CapsuleComp)
+		{
+			CapsuleComp->SetCollisionResponseToChannel(ECC_Pawn, ECR_Ignore);
+			CapsuleComp->SetCollisionResponseToChannel(ECC_PhysicsBody, ECR_Ignore);
+			CapsuleComp->SetCollisionResponseToChannel(ECC_Visibility, ECR_Ignore);
+		}
+	}
+	else
+	{
+		if (MeshComp)
+		{
+			MeshComp->SetHiddenInGame(false, true);
+			MeshComp->SetVisibility(true, true);
+			MeshComp->SetOverlayMaterial(bHasSavedSpiritCollision ? SavedOverlayMaterial.Get() : nullptr);
+			MeshComp->SetCollisionEnabled(bHasSavedSpiritCollision ? SavedMeshCollisionEnabled : ECollisionEnabled::QueryAndPhysics);
+		}
+
+		if (CapsuleComp && bHasSavedSpiritCollision)
+		{
+			CapsuleComp->SetCollisionResponseToChannel(ECC_Pawn, SavedCapsulePawnResponse);
+			CapsuleComp->SetCollisionResponseToChannel(ECC_PhysicsBody, SavedCapsulePhysicsBodyResponse);
+			CapsuleComp->SetCollisionResponseToChannel(ECC_Visibility, SavedCapsuleVisibilityResponse);
+		}
+	}
 }
 
 void UScrubbyRevivalComponent::Multicast_OnSpiritKnock_Implementation(FVector_NetQuantize10 KnockLocation)
