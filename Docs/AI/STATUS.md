@@ -10,6 +10,15 @@
 | เมษา | ทดสอบ gameplay | ใช้ `/Game/ScrubbyBoo/Maps/Lvl_Test_Cleaning` |
 | Claude Code | ปรับภาพลักษณ์ UI ใน `WBP_*` เดิม | รอเมษาทดสอบบน `UI` |
 
+## Customize · ตัวละครใหม่และหน้า Customize · 15 ธันวาคม 2026
+
+**IMPLEMENTED - PENDING MANUAL TEST** · Claude Code · branch `Customize` (แตกจาก `UI` ที่ `6066de5`) · ยังไม่ commit และไม่ push · `WBP_Locker`, `WBP_Settings`, `BP_CustomizePreview`, `BFL_Customize`, `AC_CustomizeAppearance`, `BP_PlayerFoundation` Compile 0 error 0 warning และ Save แล้ว · ไม่รัน PIE
+
+- รอบ 2 (คำสั่งเมษา 15 ธ.ค. 14:57 น.): ใช้ `MainCha__2_` ที่เมษา import และตั้งใน `BP_PlayerFoundation` แล้วเป็นทั้งตัวละครที่เล่นและตัวพรีวิว ไม่แตะ Skeleton, Physics Asset, ABP, scale หรือ graph ของ Player
+- เพิ่มหมวด Body, แก้สีรีเซ็ตเมื่อเปลี่ยนหมวด, ใช้ไอคอนหมวดของเมษา, Settings ย้าย Reset Default ไปมุมขวาล่าง และสีที่ Save ส่งไปตัวละครที่เล่นด้วย `AC_CustomizeAppearance`
+- `MainCha3` (Static Mesh รอบแรก) ไม่ได้ใช้แล้ว ยังไม่ลบ รอเมษาตัดสิน
+- [วิธีทดสอบ](TASKS.md#customize--ตัวละครใหม่และหน้า-customize--15-ธันวาคม-2026)
+
 ## UI · หน้า Play / Host & Join ตามแบบอ้างอิง · 15 ธันวาคม 2026
 
 **IMPLEMENTED - PENDING MANUAL TEST** · Claude Code · branch `UI` · ยังไม่ commit และไม่ push · `WBP_MainMenu` และ `WBP_RoomRow` (ใหม่) Compile 0 error และ Save แล้ว · ไม่รัน PIE · [วิธีทดสอบ](TASKS.md#ui--หน้า-play--host--join-ตามแบบอ้างอิง--15-ธันวาคม-2026)

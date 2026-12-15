@@ -8,6 +8,30 @@
 
 - งานพัฒนาใช้ [Implementation Only](../../AGENTS.md#workflow--implementation-only) เมษาเป็นผู้ทดสอบ gameplay ตามเกณฑ์ที่อนุมัติ รายการใน backlog ระบุเกณฑ์ของแต่ละ task
 
+## Customize · ตัวละครใหม่และหน้า Customize · 15 ธันวาคม 2026
+
+**IMPLEMENTED - PENDING MANUAL TEST** · Claude Code · `Customize`
+
+- ตัวละคร: `/Game/ScrubbyBoo/Art/Characters/MainCha2/MainCha__2_` (ที่เมษาตั้งใน `BP_PlayerFoundation`) ใช้ทั้งในเกมและในพรีวิว `BP_CustomizePreview` (component `Character`, ไม่มี collision)
+- slot วัสดุจริง → หมวด: `Body`→Body, `Hat`→Hat, `Shirt`→Shirt, `Collar`→Collar, `Apron`→Apron, `Pan`→Pants, `Shoes`→Shoes (ไม่แตะ `Eye`, `Mouth`) จับคู่ด้วยชื่อ slot ใน `BFL_Customize.GetPartSlotName` ไม่ใช้เลข index
+- วัสดุทั้ง 7 ใน `MainCha2/` มี Vector Parameter `Color` (กลุ่ม Customize): เสื้อผ้าแทนค่าคงที่สีเดิมด้วย parameter ค่าเริ่มต้นเท่าเดิม ส่วน `Body` คูณ texture ผิวเดิมด้วย `Color` (ค่าเริ่มต้นขาว = หน้าตาเดิม) จึงคงลายและแสงเงาเดิม
+- `BFL_Customize.ApplyPartColor` ใช้ Create Dynamic Material Instance ต่อ slot ซึ่งคืน MID เดิมถ้ามีแล้ว จึงสร้างครั้งเดียวต่อ mesh และเปลี่ยนเฉพาะ slot นั้น
+- `WBP_Locker`: แยก `PendingColors` (สีที่กำลังเลือกทุกหมวด) กับ `CommittedColors` (ที่ยืนยันแล้ว) เปลี่ยนหมวดไม่รีเซ็ตสีอีก SELECT ยืนยันสีหมวดนั้น SAVE บันทึกทุกหมวดที่เห็นลง `BP_CustomizeSave` slot `ScrubbyBoo_Customize` แล้วใส่สีให้ตัวละครที่เล่นทันที
+- แท็บ: BODY (ใหม่) + HAT/SHIRT/APRON/PANTS/SHOES ใช้ไอคอน `Art/UI/MainMenu/Custom/T_UI_Customize_*` ขนาดจริงไม่ยืด ไอคอนเป็นสีกรมท่าตอน hover หรือเลือก ส่วน COLLAR ยังเป็นข้อความเพราะไม่มีไอคอน Collar การ์ดชิ้นงานใช้ภาพชิ้นเสื้อผ้าเดิมใน `Blueprints/Custom/` ส่วน Body ใช้ไอคอน Body การ์ดคงสัดส่วนด้วย ScaleBox
+- ตัวละครที่เล่น: `AC_CustomizeAppearance` เพิ่มเป็น component ใน `BP_PlayerFoundation` (ไม่แก้ graph) ตอน BeginPlay และเมื่อเปลี่ยน controller จะโหลด save แล้วใส่สี เฉพาะ pawn ที่ผู้เล่นเครื่องนี้ควบคุม ไม่มี replication
+- `WBP_Settings`: CLOSE ซ้ายล่าง RESET DEFAULT ขวาล่าง บรรทัดเดียวกัน ไม่แก้ logic
+- สำรองไฟล์ก่อนแก้ที่ `C:\Users\masap\GameLab-Backups\2026-12-15-Customize\`
+
+### Checklist ทดสอบด้วยตนเอง
+
+1. เปิด Settings: CLOSE มุมซ้ายล่าง RESET DEFAULT มุมขวาล่าง ลองย่อหน้าต่างแล้วปุ่มยังอยู่มุม
+2. เปิด `Lvl_Lobby` กดใช้ Locker ต้องเห็นตัวละคร MainCha__2_ ทางซ้าย แท็บ BODY ถูกเลือก
+3. เปลี่ยนสีเสื้อ แล้วไปกางเกง เปลี่ยนสี แล้วกลับเสื้อ สีเสื้อต้องยังอยู่ทั้งในพรีวิวและวงล้อ
+4. แท็บ BODY: สีผิวเปลี่ยน ตา ปาก เสื้อผ้าไม่เปลี่ยน ลายผิวเดิมยังเห็น
+5. hover แท็บ ไอคอนต้องเห็นชัดบนพื้นครีม แท็บที่เลือกค้างสีเหลือง
+6. กด SAVE ปิด Locker ตัวละครที่เล่นต้องเปลี่ยนสีตาม เปิด Locker ใหม่สีต้องกลับมา
+7. เข้าด่านเล่น ตัวละครต้องใช้สีที่ Save และ ragdoll/animation ปกติ
+
 ## UI · หน้า Play / Host & Join ตามแบบอ้างอิง · 15 ธันวาคม 2026
 
 **IMPLEMENTED - PENDING MANUAL TEST** · Claude Code · `UI`
