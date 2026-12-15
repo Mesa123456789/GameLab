@@ -8,6 +8,77 @@
 
 - งานพัฒนาใช้ [Implementation Only](../../AGENTS.md#workflow--implementation-only) เมษาเป็นผู้ทดสอบ gameplay ตามเกณฑ์ที่อนุมัติ รายการใน backlog ระบุเกณฑ์ของแต่ละ task
 
+## UI · หน้า Play / Host & Join ตามแบบอ้างอิง · 15 ธันวาคม 2026
+
+**IMPLEMENTED - PENDING MANUAL TEST** · Claude Code · `UI`
+
+- จัดหน้า Play ใหม่ตาม `UI_Ref_JoinRoom`: ลูกศร Back มุมซ้ายบน, PLAY, คอลัมน์ Host 35% และ Find Room 65%, ไอคอน Settings มุมขวาบน, เบลอพื้นหลัง (`Deco_Blur`)
+- Public/Private (`Btn_PrivacyPublic`, `Btn_PrivacyPrivate`) ส่งค่า `bIsPrivate` ที่ C++ รองรับอยู่แล้วให้ `CreateSession` ปุ่ม CREATE คือ `Btn_Host` เดิม และใช้ชื่อห้องจาก `EditableTextBox_Roomname` (ว่างใช้ `Scrubby Test` ตามเดิม)
+- รายการห้องสร้าง `WBP_RoomRow` ต่อผลลัพธ์จาก `OnSessionsFound` แสดงชื่อห้อง ผู้เล่น/สูงสุด และ JOIN ที่เรียก `JoinSessionByIndex` ห้องเต็มแสดงตัวเลขสีเหลืองและปุ่ม FULL ที่กดไม่ได้ ไม่มีห้องแสดงข้อความว่าง
+- `Btn_Find` เป็นไอคอนรีเฟรชวาดด้วย UMG, `Btn_Join` ใหญ่เดิมถูกซ่อนแต่ยังอยู่, Direct IP ใช้งานเหมือนเดิม
+- ไม่มีระบบชื่อผู้เล่นและ Room ID จึงไม่ได้เพิ่มช่อง NAME และคงช่อง Direct IP
+
+### Checklist ทดสอบด้วยตนเอง
+
+1. กด Play แล้วกดลูกศร Back ต้องกลับเมนู กดไอคอนเฟืองต้องเปิด Settings
+2. เลือก Private แล้วปล่อยเมาส์ ปุ่มต้องค้างสีเหลือง ตั้งชื่อห้องแล้วกด CREATE ต้องเข้า Lobby
+3. อีกเครื่องกดรีเฟรช ห้องต้องขึ้นเป็นแถว (ห้อง Private ไม่ควรขึ้น) กด JOIN ต้องเข้าห้อง ห้องเต็มต้องแสดง FULL
+4. ไม่มีห้องต้องแสดงข้อความว่าง และ Direct IP ยังเข้าได้
+
+## UI · แท็บ Settings ค้างสถานะและแถบ slider · 15 ธันวาคม 2026
+
+**IMPLEMENTED - PENDING MANUAL TEST** · Claude Code · `UI`
+
+- แท็บหมวดใน `WBP_Settings` ค้างสีเหลือง ใช้ `BP_OnTabChanged` และ `BP_OnSettingsRefreshed` ที่ C++ มีอยู่ อ่านหน้าเริ่มจาก `Switcher_Tabs` ฟังก์ชันใหม่ `ApplyTabStyles`
+- slider 14 ตัวอยู่ใน Overlay `Deco_SliderFill_*` พร้อม Progress Bar `Deco_Fill_*` ที่ไม่รับเมาส์ ส่วนที่เติมเป็นสีเหลือง `SyncSliderFills` ใช้ `GetNormalizedValue` และอัปเดตเมื่อค่าเปลี่ยนหรือรีเฟรช ไม่ใช้ Tick ค่าต่ำสุด สูงสุด step และการผูกของ C++ คงเดิม
+- ปุ่ม Host, Join (`WBP_MainMenu`) และ Close (`WBP_Settings`, `WBP_JobBoard`) เปลี่ยนจากพื้นเหลืองเป็นพื้นเข้มเหมือนปุ่มอื่น
+
+### Checklist ทดสอบด้วยตนเอง
+
+1. เปิด Settings แท็บ Display ต้องเป็นสีเหลือง คลิกแท็บอื่นแล้วเลื่อนเมาส์ออก แท็บใหม่ค้างเหลือง แท็บเดิมกลับเป็นสีเข้ม
+2. ลาก slider ทุกตัวทั้งสองทิศ ส่วนสีเหลืองต้องตามปุ่มเลื่อน ปิดแล้วเปิด Settings ใหม่ ค่าและสีต้องตรงกับค่าที่บันทึก
+3. กด Reset Default แล้วดูว่าแถบเหลืองเปลี่ยนตามค่าใหม่
+4. ชี้และกดปุ่ม Host, Join, Find, Close และ Reset Default ปุ่มต้องกลับเป็นสีเข้มหลังปล่อย
+
+## UI · ปุ่มเลือกด่านใน Job Board · 15 ธันวาคม 2026
+
+**IMPLEMENTED - PENDING MANUAL TEST** · Claude Code · `UI`
+
+- ปุ่มด่าน (`WBP_JobEntry.Btn_Select`) และปุ่มความยาก (`Btn_Diff_*`) ใช้ Normal/Hover/Pressed เดิม และค้างสีเหลืองเมื่อถูกเลือก
+- อ่านสถานะจาก `SelectedJobId` และ `SelectedDifficulty` ของ `ScrubbyLobbyGameState` ผ่าน `OnJobSelectionChanged` เดิม เพิ่ม `ApplySelectedStyle`, `NormalStyle` และ `SelectedStyle` เท่านั้น ไม่แก้ตรรกะการเลือก
+- ไม่มีแถบหรือ slider เลือกระดับ และไม่มีสถานะล็อกด่านในระบบเดิม จึงไม่ได้แก้
+
+### Checklist ทดสอบด้วยตนเอง
+
+1. ใน Lobby เปิด Job Board ชี้ปุ่มด่าน ปุ่มเป็นสีครีมและตัวอักษรเข้ม กดค้างเป็นสีเหลือง
+2. ปล่อยแล้วด่านที่เลือกค้างสีเหลือง เลือกด่านอื่น ปุ่มเดิมกลับเป็นสีเข้ม
+3. ทำแบบเดียวกันกับ Easy, Medium และ Hard แล้วปิดและเปิด Job Board ใหม่ สีต้องตรงกับที่เลือกไว้
+
+## UI · ปรับภาพลักษณ์ตามแบบอ้างอิง · 14 ธันวาคม 2026
+
+**IMPLEMENTED - PENDING MANUAL TEST** · Claude Code · `UI` ต่อจาก `a896ade` · รอบแรกแก้ Designer รอบที่สองแก้ layout และเพิ่ม graph เฉพาะ UI ใน `WBP_MainMenu` และ `WBP_MatchHUD`
+
+### แหล่งข้อมูลบน HUD
+
+- ความคืบหน้ารวม: `WeightedCompletedPercent` ผ่าน `UpdateCleaning` เดิม (เสร็จแล้ว) · รายประเภท: `GetStain/Cobweb/GarbageRemainingPercent` (เหลือ)
+- แถบงานปัจจุบัน: `GetCleaningProgress` ของเป้าหมายที่ตรงประเภทในระยะ `HeadCleanZone` ขณะ `IsCleaningActive`
+- ไอคอน: คราบ `Icon_Mop` · หยากไย่ `Icon_Broom` · ถือถุง, ถัง หรือขยะ `Icon_Garbage` โดยไม่มีแถบ
+- ชื่อด่าน: `DA_JobCatalog` เทียบกับชื่อแผนที่ ถ้าไม่พบใช้ `CLEANING TASKS` · ไมค์: `ScrubbyVoiceChatComponent`
+
+### Checklist ทดสอบด้วยตนเอง
+
+1. เปิด `/Game/ScrubbyBoo/Maps/Lvl_MainMenu` กด Play แล้ว Back, เปิด Settings จากทั้งสองหน้า และ Exit
+2. ลอง Host, Find, Join และ Direct IP ใช้งานได้เหมือนเดิม
+3. ใน `Lvl_Test_Cleaning` ดูชื่อด่าน แถบรวม และเปอร์เซ็นต์รายประเภทขณะทำความสะอาด
+4. ถือไม้ถูแล้วถูคราบ ไอคอนและแถบต้องขึ้นเฉพาะขณะถู ถือถุงขยะต้องขึ้นเฉพาะไอคอน วางแล้วต้องหาย
+5. พูดและปิดไมค์ ความสว่างของไอคอนไมค์ต้องเปลี่ยน ร่ายคาถาแล้วกล่องคำร่ายต้องไม่ทับไอคอนทำความสะอาด
+
+### ข้อจำกัด
+
+- `OnSessionsFound` เดิมแค่ Print รายการห้องจึงว่าง, Join ใช้ index 0 และช่องชื่อห้องยังไม่ถูกส่งให้ Host
+- ไม่มีข้อมูลชื่อผู้เล่น, Public/Private และ Room ID จึงไม่ได้เพิ่ม
+- `WBP_InteractionCrosshair` มีวงความคืบหน้ากลางจอของตัวเอง และ `Lvl_Test_Cleaning` อาจมี HUD ซ้อนสองชุด เพราะทั้ง `BP_PlayerFoundation` และ `BP_CleaningTaskManager` สร้าง `WBP_MatchHUD`
+
 ## PlayerSystem · ระยะจับ, จับช่วย และจุดถือด้านข้าง · 1 ธันวาคม 2026
 
 **IMPLEMENTED - PENDING MANUAL TEST** · ผู้เล่นเดียว · Claude Code · `PlayerSystem` ต่อจาก `9917ee2` · `BP_PlayerFoundation` Compile 0 error, 0 warning, lint ไม่พบปัญหา
