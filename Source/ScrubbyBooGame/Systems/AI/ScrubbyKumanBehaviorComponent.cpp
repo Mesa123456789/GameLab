@@ -188,6 +188,15 @@ void UScrubbyKumanBehaviorComponent::TickKumanServer()
 		return;
 	}
 
+	if (Ghost->IsDirectorDormantIdle())
+	{
+		if (AI)
+		{
+			AI->StopMovement();
+		}
+		return;
+	}
+
 	const double Now = World->GetTimeSeconds();
 
 	switch (KumanForm)

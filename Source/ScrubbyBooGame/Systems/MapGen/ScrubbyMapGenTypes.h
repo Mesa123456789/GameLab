@@ -7,6 +7,7 @@
 #include "ScrubbyMapGenTypes.generated.h"
 
 class AActor;
+class AScrubbyRoomPrefabBase;
 class UMaterialInterface;
 class USoundBase;
 class UStaticMesh;
@@ -47,9 +48,6 @@ enum class EScrubbyMapMarkerType : uint8
 	CleaningTask_Cobweb   UMETA(DisplayName = "Cleaning Task: Cobweb"),
 	CleaningTask_Garbage  UMETA(DisplayName = "Cleaning Task: Garbage"),
 	BreakableCollectible  UMETA(DisplayName = "Breakable Collectible"),
-	GhostSpawn_Puppet     UMETA(DisplayName = "Ghost Spawn: Puppet"),
-	GhostSpawn_Kuman      UMETA(DisplayName = "Ghost Spawn: Kuman"),
-	GhostSpawn_Nobleman   UMETA(DisplayName = "Ghost Spawn: Nobleman"),
 	GhostPatrolWaypoint   UMETA(DisplayName = "Ghost Patrol Waypoint"),
 	PlayerStart           UMETA(DisplayName = "Player Start"),
 	ExitZone              UMETA(DisplayName = "Exit Zone"),
@@ -171,6 +169,25 @@ struct SCRUBBYBOOGAME_API FScrubbyMapRoomDefinition
 	/** Optional per-room ceiling material override (uses theme default when unset). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ScrubbyBoo|MapGen|Materials")
 	TSoftObjectPtr<UMaterialInterface> CeilingMaterialOverride;
+
+	/** When true, skips generating C++ greybox floor/ceiling/outer walls for this room (use when BP_Room_* or level owns its shell). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ScrubbyBoo|MapGen")
+	bool bSkipGreyboxShell = false;
+};
+
+/** Drag-and-drop entry pairing a BP_Room_* prefab with its fixed grid origin (used for Foyer, Auditorium, Stage). */
+USTRUCT(BlueprintType)
+struct SCRUBBYBOOGAME_API FScrubbyFixedRoomPrefabEntry
+{
+	GENERATED_BODY()
+
+	/** Blueprint room prefab inheriting AScrubbyRoomPrefabBase (owns its own SizeCells, DoorSlots, and materials). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ScrubbyBoo|MapGen")
+	TSoftClassPtr<AScrubbyRoomPrefabBase> RoomPrefabClass;
+
+	/** Fixed grid origin (bottom-left South-West cell) where this landmark room is placed every run. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ScrubbyBoo|MapGen")
+	FIntPoint FixedGridOrigin = FIntPoint::ZeroValue;
 };
 
 /** Atmosphere, lighting, fog, and ambience preset applied when a Theme loads into the single mission level. */
@@ -351,6 +368,88 @@ struct SCRUBBYBOOGAME_API FScrubbyPlacedRoom
 
 	UPROPERTY(BlueprintReadOnly, Category = "ScrubbyBoo|MapGen")
 	TSoftObjectPtr<UMaterialInterface> CeilingMaterialOverride;
+
+	UPROPERTY(BlueprintReadOnly, Category = "ScrubbyBoo|MapGen")
+	bool bSkipGreyboxShell = false;
+};
+
+/** Exterior corridor window placement generated along outer empty-facing walls. */
+USTRUCT(BlueprintType)
+struct SCRUBBYBOOGAME_API FScrubbyCorridorWindowPlacement
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "ScrubbyBoo|MapGen")
+	FIntPoint Cell = FIntPoint::ZeroValue;
+
+	UPROPERTY(BlueprintReadOnly, Category = "ScrubbyBoo|MapGen")
+	EScrubbyCardinalDir Side = EScrubbyCardinalDir::North;
+
+	UPROPERTY(BlueprintReadOnly, Category = "ScrubbyBoo|MapGen")
+	FTransform WorldTransform = FTransform::Identity;
+};
+
+/** Optional exterior corridor windows, moonlight spotlights, and interior point lights for dark greybox/procedural maps. */
+USTRUCT(BlueprintType)
+struct SCRUBBYBOOGAME_API FScrubbyMapLightingAndWindowConfig
+{
+	GENERATED_BODY()
+
+	/** When true, punches spaced window openings along exterior-facing corridor walls. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ScrubbyBoo|MapGen|Lighting")
+	bool bGenerateCorridorWindows = true;
+
+	/** Minimum grid distance between adjacent exterior windows (cells). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ScrubbyBoo|MapGen|Lighting", meta = (ClampMin = "1"))
+	int32 MinWindowSpacingCells = 3;
+
+	/** Window opening width in cm (must fit inside CellSizeCm). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ScrubbyBoo|MapGen|Lighting", meta = (ClampMin = "40.0"))
+	float WindowWidthCm = 120.0f;
+
+	/** Window sill height above floor in cm. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ScrubbyBoo|MapGen|Lighting", meta = (ClampMin = "20.0"))
+	float WindowSillHeightCm = 110.0f;
+
+	/** Window pane height in cm. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ScrubbyBoo|MapGen|Lighting", meta = (ClampMin = "40.0"))
+	float WindowHeightCm = 150.0f;
+
+	/** Translucent glass material applied to generated window panes. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ScrubbyBoo|MapGen|Lighting")
+	TSoftObjectPtr<UMaterialInterface> WindowGlassMaterial;
+
+	/** When true, places a cool exterior moonlight SpotLight outside each corridor window. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ScrubbyBoo|MapGen|Lighting")
+	bool bSpawnMoonlightSpotLights = true;
+
+	/** Moonlight spotlight color. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ScrubbyBoo|MapGen|Lighting", meta = (EditCondition = "bSpawnMoonlightSpotLights"))
+	FLinearColor MoonlightColor = FLinearColor(0.36f, 0.64f, 1.0f, 1.0f);
+
+	/** Moonlight spotlight intensity in Candelas. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ScrubbyBoo|MapGen|Lighting", meta = (EditCondition = "bSpawnMoonlightSpotLights", ClampMin = "0.0"))
+	float MoonlightIntensityCandelas = 820.0f;
+
+	/** When true, places lightweight shadowless PointLights inside random rooms and spaced corridors. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ScrubbyBoo|MapGen|Lighting")
+	bool bSpawnInteriorPointLights = true;
+
+	/** Interior point light color. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ScrubbyBoo|MapGen|Lighting", meta = (EditCondition = "bSpawnInteriorPointLights"))
+	FLinearColor InteriorLightColor = FLinearColor(0.52f, 0.72f, 1.0f, 1.0f);
+
+	/** Intensity in Candelas for auto-placed room center lamps. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ScrubbyBoo|MapGen|Lighting", meta = (EditCondition = "bSpawnInteriorPointLights", ClampMin = "0.0"))
+	float RoomLightIntensityCandelas = 210.0f;
+
+	/** Intensity in Candelas for auto-placed corridor lamps. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ScrubbyBoo|MapGen|Lighting", meta = (EditCondition = "bSpawnInteriorPointLights", ClampMin = "0.0"))
+	float CorridorLightIntensityCandelas = 95.0f;
+
+	/** Minimum grid distance between adjacent auto-placed corridor lamps (cells). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ScrubbyBoo|MapGen|Lighting", meta = (EditCondition = "bSpawnInteriorPointLights", ClampMin = "1"))
+	int32 MinCorridorLightSpacingCells = 3;
 };
 
 /** Runtime placement result for a doorway or internal passage along a room wall. */
@@ -585,6 +684,9 @@ struct SCRUBBYBOOGAME_API FScrubbyMapGenLayout
 	UPROPERTY(BlueprintReadOnly, Category = "ScrubbyBoo|MapGen")
 	TArray<FScrubbyCorridorPropInstance> CorridorProps;
 
+	UPROPERTY(BlueprintReadOnly, Category = "ScrubbyBoo|MapGen")
+	TArray<FScrubbyCorridorWindowPlacement> CorridorWindows;
+
 	/** Local offset (cm) of the Start Room's MainEntrance threshold; subtracted so the entrance aligns to Generator (0,0,0). */
 	UPROPERTY(BlueprintReadOnly, Category = "ScrubbyBoo|MapGen")
 	FVector MainEntranceLocalAnchor = FVector::ZeroVector;
@@ -636,4 +738,184 @@ struct SCRUBBYBOOGAME_API FScrubbyReplicatedMapSeedState
 	/** True once all connected clients have finished building (or safety timeout elapsed), unlocking the Bus door. */
 	UPROPERTY(BlueprintReadOnly, Category = "ScrubbyBoo|MapGen")
 	bool bAllClientsReady = false;
+};
+
+/** Tier pool used by the R.E.P.O.-style Ghost Spawn Director for difficulty-scaled roster rolls. */
+UENUM(BlueprintType)
+enum class EScrubbyGhostTier : uint8
+{
+	Tier1 UMETA(DisplayName = "Tier 1 (Common / Early Pressure)"),
+	Tier2 UMETA(DisplayName = "Tier 2 (Mid Threat)"),
+	Tier3 UMETA(DisplayName = "Tier 3 (Apex / High Threat)")
+};
+
+/** Runtime state of a single active/cooling ghost slot managed by UScrubbyGhostSpawnDirectorComponent. */
+UENUM(BlueprintType)
+enum class EScrubbyGhostSlotState : uint8
+{
+	PendingInitialSpawn UMETA(DisplayName = "Pending Initial Spawn"),
+	IdleGrace           UMETA(DisplayName = "Idle Grace"),
+	ActiveGrace         UMETA(DisplayName = "Active Grace"),
+	DespawnCountdown    UMETA(DisplayName = "Despawn Countdown"),
+	RespawnCooldown     UMETA(DisplayName = "Respawn Cooldown")
+};
+
+/** Ghost candidate entry placed in a Theme's equal-weight Tier pool. */
+USTRUCT(BlueprintType)
+struct SCRUBBYBOOGAME_API FScrubbyGhostPoolEntry
+{
+	GENERATED_BODY()
+
+	/** Blueprint ghost actor class (subclass of AScrubbyGhostCharacter). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ScrubbyBoo|GhostDirector")
+	TSoftClassPtr<AActor> GhostClass;
+
+	/** Difficulty tier bucket used when rolling the match roster. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ScrubbyBoo|GhostDirector")
+	EScrubbyGhostTier Tier = EScrubbyGhostTier::Tier1;
+
+	/** If true, initial spawn AND safe relocation respawns pin this ghost to Puppet Storage (bIsPuppetSpawnRoom / RoomId "PuppetStorage"). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ScrubbyBoo|GhostDirector")
+	bool bPreferPuppetSpawnRoom = false;
+
+	/** Optional room role tag (e.g., "Room.GhostSpawn.Puppet") for initial spawn override when set. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ScrubbyBoo|GhostDirector")
+	FName PreferredRoomRoleTag = NAME_None;
+
+	/** Maximum copies of this ghost class allowed in the same match (1 = unique ghost, 0 = unlimited). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "03 - Ghosts", meta = (ClampMin = "0", ClampMax = "12"))
+	int32 MaxInstancesPerMatch = 1;
+};
+
+/** Swarm pack substitution definition replacing a single Tier 3 slot with multiple lighter enemies (e.g., 10 Gnomes, 6 Bangers). */
+USTRUCT(BlueprintType)
+struct SCRUBBYBOOGAME_API FScrubbyGhostSwarmPack
+{
+	GENERATED_BODY()
+
+	/** Identifier for debugging / logs (e.g., "PuppetSwarm", "BangerPack"). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ScrubbyBoo|GhostDirector")
+	FName PackId = TEXT("SwarmPack");
+
+	/** Ghost actor class spawned for every member of this pack. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ScrubbyBoo|GhostDirector")
+	TSoftClassPtr<AActor> SwarmMemberClass;
+
+	/** Number of ghosts spawned when this pack substitutes a Tier 3 slot. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ScrubbyBoo|GhostDirector", meta = (ClampMin = "2", ClampMax = "20"))
+	int32 Count = 3;
+};
+
+/** Per-difficulty roster slot counts & initial idle grace window (adapted from R.E.P.O. level scaling). */
+USTRUCT(BlueprintType)
+struct SCRUBBYBOOGAME_API FScrubbyGhostDifficultyRoster
+{
+	GENERATED_BODY()
+
+	/** Number of Tier 1 slots rolled at level start. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ScrubbyBoo|GhostDirector", meta = (ClampMin = "0", ClampMax = "12"))
+	int32 Tier1Count = 1;
+
+	/** Number of Tier 2 slots rolled at level start. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ScrubbyBoo|GhostDirector", meta = (ClampMin = "0", ClampMax = "12"))
+	int32 Tier2Count = 1;
+
+	/** Number of Tier 3 slots rolled at level start. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ScrubbyBoo|GhostDirector", meta = (ClampMin = "0", ClampMax = "12"))
+	int32 Tier3Count = 1;
+
+	/** Minimum initial dormant idle grace duration (seconds, 0 = wake immediately). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ScrubbyBoo|GhostDirector", meta = (ClampMin = "0.0", ClampMax = "300.0"))
+	float IdleGraceMinSeconds = 30.0f;
+
+	/** Maximum initial dormant idle grace duration (seconds, 0 = wake immediately). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ScrubbyBoo|GhostDirector", meta = (ClampMin = "0.0", ClampMax = "300.0"))
+	float IdleGraceMaxSeconds = 45.0f;
+};
+
+/** Complete R.E.P.O.-style Ghost Spawn & Relocation Director tuning per Map Theme DataAsset. */
+USTRUCT(BlueprintType)
+struct SCRUBBYBOOGAME_API FScrubbyGhostDirectorConfig
+{
+	GENERATED_BODY()
+
+	/** Equal-weight ghost pools across Tier 1 / Tier 2 / Tier 3. Drag BP_Ghost_* assets here. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "03 - Ghosts", meta = (TitleProperty = "{Tier} - {GhostClass}"))
+	TArray<FScrubbyGhostPoolEntry> TierGhostPool;
+
+	/** Roster slot counts & initial idle grace windows keyed by Easy / Normal / Hard difficulty. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "03 - Ghosts")
+	TMap<EScrubbyMissionDifficulty, FScrubbyGhostDifficultyRoster> DifficultyRosters;
+
+	/** Chance [0..1] for each rolled Tier 3 slot to swap for a random Tier3SwarmPacks entry (~4.66% in R.E.P.O.). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "03 - Ghosts", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float Tier3SwarmSubstitutionChance = 0.0466f;
+
+	/** Optional swarm packs eligible to substitute a Tier 3 slot (e.g., 10 Mini-Ghosts or 3 Animals). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "03 - Ghosts", meta = (TitleProperty = "{PackId} (x{Count})"))
+	TArray<FScrubbyGhostSwarmPack> Tier3SwarmPacks;
+
+	/** Minimum seconds after round start / Bus unlock before rolled ghosts spawn. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, AdvancedDisplay, Category = "03 - Ghosts", meta = (ClampMin = "0.0", ClampMax = "30.0"))
+	float InitialSpawnDelayMinSeconds = 2.0f;
+
+	/** Maximum seconds after round start / Bus unlock before rolled ghosts spawn. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, AdvancedDisplay, Category = "03 - Ghosts", meta = (ClampMin = "0.0", ClampMax = "30.0"))
+	float InitialSpawnDelayMaxSeconds = 5.0f;
+
+	/** Proximity radius (cm): breaks Idle Grace early AND pauses off-screen despawn while any alive player is within this range (2000 cm = 20 m). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, AdvancedDisplay, Category = "03 - Ghosts", meta = (ClampMin = "300.0", ClampMax = "10000.0"))
+	float ProximityRangeCm = 2000.0f;
+
+	/** Minimum seconds each ghost stays active before entering its off-screen despawn countdown. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, AdvancedDisplay, Category = "03 - Ghosts", meta = (ClampMin = "10.0", ClampMax = "600.0"))
+	float ActiveGraceMinSeconds = 120.0f;
+
+	/** Maximum seconds each ghost stays active before entering its off-screen despawn countdown. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, AdvancedDisplay, Category = "03 - Ghosts", meta = (ClampMin = "10.0", ClampMax = "600.0"))
+	float ActiveGraceMaxSeconds = 180.0f;
+
+	/** Minimum off-screen countdown seconds after Active Grace expires (pauses whenever any player is within ProximityRangeCm). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, AdvancedDisplay, Category = "03 - Ghosts", meta = (ClampMin = "5.0", ClampMax = "120.0"))
+	float DespawnCountdownMinSeconds = 20.0f;
+
+	/** Maximum off-screen countdown seconds after Active Grace expires (pauses whenever any player is within ProximityRangeCm). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, AdvancedDisplay, Category = "03 - Ghosts", meta = (ClampMin = "5.0", ClampMax = "120.0"))
+	float DespawnCountdownMaxSeconds = 40.0f;
+
+	/** Early-game minimum respawn cooldown (seconds) after an off-screen despawn, before match-time decay. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, AdvancedDisplay, Category = "03 - Ghosts", meta = (ClampMin = "1.0", ClampMax = "600.0"))
+	float BaseRespawnCooldownMinSeconds = 90.0f;
+
+	/** Early-game maximum respawn cooldown (seconds) after an off-screen despawn, before match-time decay. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, AdvancedDisplay, Category = "03 - Ghosts", meta = (ClampMin = "1.0", ClampMax = "600.0"))
+	float BaseRespawnCooldownMaxSeconds = 150.0f;
+
+	/** Floor respawn cooldown (seconds) once RespawnDecayFullDurationSeconds has elapsed. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, AdvancedDisplay, Category = "03 - Ghosts", meta = (ClampMin = "0.5", ClampMax = "60.0"))
+	float MinDecayedRespawnCooldownSeconds = 2.0f;
+
+	/** Match duration (seconds) over which base respawn cooldown decays linearly down to MinDecayedRespawnCooldownSeconds (1200s = 20 min). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, AdvancedDisplay, Category = "03 - Ghosts", meta = (ClampMin = "60.0", ClampMax = "3600.0"))
+	float RespawnDecayFullDurationSeconds = 1200.0f;
+
+	/** Respawn cooldown multiplier applied when a ghost is defeated/killed instead of off-screen relocated (3.0x in R.E.P.O.). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, AdvancedDisplay, Category = "03 - Ghosts", meta = (ClampMin = "1.0", ClampMax = "10.0"))
+	float KillRespawnCooldownMultiplier = 3.0f;
+
+	/** Seconds subtracted from active RespawnCooldown timers each time a noisy object/tool triggers a sound event. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, AdvancedDisplay, Category = "03 - Ghosts", meta = (ClampMin = "0.0", ClampMax = "60.0"))
+	float NoiseRespawnReductionSeconds = 8.0f;
+
+	/** Minimum seconds between consecutive noise cooldown reductions (prevents rapid footsteps from draining timers instantly). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, AdvancedDisplay, Category = "03 - Ghosts", meta = (ClampMin = "0.1", ClampMax = "15.0"))
+	float NoiseReductionCooldownSeconds = 1.5f;
+
+	/** Respawn cooldown cap (seconds) once ReadyToExtract begins (1s escalation). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, AdvancedDisplay, Category = "03 - Ghosts", meta = (ClampMin = "0.2", ClampMax = "15.0"))
+	float ExtractionRespawnSeconds = 1.0f;
+
+	/** Interval (seconds) between silent player-location pings sent to active ghosts during ReadyToExtract. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, AdvancedDisplay, Category = "03 - Ghosts", meta = (ClampMin = "1.0", ClampMax = "30.0"))
+	float ExtractionPingIntervalSeconds = 6.0f;
 };

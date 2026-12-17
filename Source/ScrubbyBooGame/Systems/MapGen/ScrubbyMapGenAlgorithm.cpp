@@ -5,6 +5,7 @@
 #include "Algo/Sort.h"
 #include "Containers/Queue.h"
 #include "Systems/MapGen/ScrubbyMapThemeDataAsset.h"
+#include "Systems/MapGen/ScrubbyRoomPrefabBase.h"
 
 namespace ScrubbyMapGenInternal
 {
@@ -273,6 +274,7 @@ namespace ScrubbyMapGenInternal
 		Placed.FloorMaterialOverride = RoomDef.FloorMaterialOverride;
 		Placed.WallMaterialOverride = RoomDef.WallMaterialOverride;
 		Placed.CeilingMaterialOverride = RoomDef.CeilingMaterialOverride;
+		Placed.bSkipGreyboxShell = RoomDef.bSkipGreyboxShell;
 
 		Layout.PlacedRooms.Add(Placed);
 
@@ -851,6 +853,280 @@ namespace ScrubbyMapGenInternal
 			}
 		}
 	}
+
+	static void PreCarveHubBackstageCircuit(
+		const FScrubbyMapGenSolverParams& Params,
+		const TArray<FScrubbyMapRoomDefinition>& PlacedDefinitions,
+		FRandomStream& Stream,
+		FScrubbyMapGenLayout& Layout)
+	{
+		if (!Params.bCarveHubBackstageCircuit)
+		{
+			return;
+		}
+
+		int32 HubIndex = INDEX_NONE;
+		int32 StartIndex = INDEX_NONE;
+		for (int32 i = 0; i < Layout.PlacedRooms.Num(); ++i)
+		{
+			if (Layout.PlacedRooms[i].bIsHubRoom && HubIndex == INDEX_NONE)
+			{
+				HubIndex = i;
+			}
+			if (Layout.PlacedRooms[i].bIsStartRoom && StartIndex == INDEX_NONE)
+			{
+				StartIndex = i;
+			}
+		}
+
+		if (HubIndex == INDEX_NONE)
+		{
+			return;
+		}
+
+		const FScrubbyPlacedRoom& Hub = Layout.PlacedRooms[HubIndex];
+		int32 CoreMinX = Hub.GridOrigin.X;
+		int32 CoreMaxX = Hub.GridOrigin.X + Hub.SizeCells.X - 1;
+		int32 CoreMinY = Hub.GridOrigin.Y;
+		int32 CoreMaxY = Hub.GridOrigin.Y + Hub.SizeCells.Y - 1;
+
+		// Include any fixed room directly stacked above Hub (e.g., 03 Stage) in the circuit core.
+		int32 CoreTopIndex = HubIndex;
+		for (int32 i = 0; i < Layout.PlacedRooms.Num(); ++i)
+		{
+			const FScrubbyPlacedRoom& R = Layout.PlacedRooms[i];
+			if (i == HubIndex || !R.bIsFixedRoom || R.bIsStartRoom)
+			{
+				continue;
+			}
+			if (R.GridOrigin.Y >= Hub.GridOrigin.Y + Hub.SizeCells.Y - 1
+				&& R.GridOrigin.X < CoreMaxX + 1
+				&& (R.GridOrigin.X + R.SizeCells.X) > CoreMinX)
+			{
+				CoreMinX = FMath::Min(CoreMinX, R.GridOrigin.X);
+				CoreMaxX = FMath::Max(CoreMaxX, R.GridOrigin.X + R.SizeCells.X - 1);
+				if ((R.GridOrigin.Y + R.SizeCells.Y - 1) > CoreMaxY)
+				{
+					CoreMaxY = R.GridOrigin.Y + R.SizeCells.Y - 1;
+					CoreTopIndex = i;
+				}
+			}
+		}
+
+		const int32 LeftX = FMath::Clamp(CoreMinX - Stream.RandRange(2, 3), 1, CoreMinX - 1);
+		const int32 RightX = FMath::Clamp(CoreMaxX + Stream.RandRange(2, 3), CoreMaxX + 1, Layout.GridWidthCells - 2);
+		const int32 RearY = FMath::Clamp(CoreMaxY + Stream.RandRange(2, 3), CoreMaxY + 1, Layout.GridHeightCells - 2);
+
+		auto TryCarveCell = [&Layout](int32 X, int32 Y)
+		{
+			const FIntPoint C(X, Y);
+			if (!Layout.IsValidCoord(C))
+			{
+				return;
+			}
+			const int32 Idx = Layout.ToIndex(C);
+			if (Layout.Cells[Idx] == EScrubbyMapCellType::Empty)
+			{
+				Layout.Cells[Idx] = EScrubbyMapCellType::Corridor;
+			}
+		};
+
+		// Carve Left, Right, and Rear backstage loop legs
+		for (int32 Y = CoreMinY; Y <= RearY; ++Y)
+		{
+			TryCarveCell(LeftX, Y);
+			TryCarveCell(RightX, Y);
+		}
+		for (int32 X = LeftX; X <= RightX; ++X)
+		{
+			TryCarveCell(X, RearY);
+		}
+
+		auto ConnectRoomSlotRange = [&](int32 RoomIdx, EScrubbyCardinalDir Side, int32 TargetCoord)
+		{
+			if (!Layout.PlacedRooms.IsValidIndex(RoomIdx) || !PlacedDefinitions.IsValidIndex(RoomIdx))
+			{
+				return;
+			}
+
+			const FScrubbyPlacedRoom& Room = Layout.PlacedRooms[RoomIdx];
+			const TArray<FDoorApproachCandidate> Candidates = BuildDoorApproachesForRoom(
+				PlacedDefinitions[RoomIdx],
+				Room.GridOrigin,
+				Layout.GridWidthCells,
+				Layout.GridHeightCells,
+				false,
+				false);
+
+			for (const FDoorApproachCandidate& Cand : Candidates)
+			{
+				if (Cand.Direction != Side)
+				{
+					continue;
+				}
+				const int32 OutIdx = Layout.ToIndex(Cand.OutsideCell);
+				if (Layout.Cells[OutIdx] == EScrubbyMapCellType::FixedRoom || Layout.Cells[OutIdx] == EScrubbyMapCellType::RandomRoom)
+				{
+					continue;
+				}
+
+				if (Side == EScrubbyCardinalDir::West || Side == EScrubbyCardinalDir::East)
+				{
+					const int32 MinX = FMath::Min(Cand.OutsideCell.X, TargetCoord);
+					const int32 MaxX = FMath::Max(Cand.OutsideCell.X, TargetCoord);
+					for (int32 X = MinX; X <= MaxX; ++X)
+					{
+						TryCarveCell(X, Cand.OutsideCell.Y);
+					}
+				}
+				else
+				{
+					const int32 MinY = FMath::Min(Cand.OutsideCell.Y, TargetCoord);
+					const int32 MaxY = FMath::Max(Cand.OutsideCell.Y, TargetCoord);
+					for (int32 Y = MinY; Y <= MaxY; ++Y)
+					{
+						TryCarveCell(Cand.OutsideCell.X, Y);
+					}
+				}
+
+				FScrubbyDoorwayPlacement Door;
+				Door.RoomIndex = RoomIdx;
+				Door.RoomId = Room.RoomId;
+				Door.RoomCell = Cand.RoomCell;
+				Door.OutsideCell = Cand.OutsideCell;
+				Door.DirectionFromRoom = Cand.Direction;
+				Door.ElevationDeltaCm = -Room.ElevationCm;
+				AddDoorwayUnique(Layout, Door);
+			}
+		};
+
+		// Connect Hub left/right side aisles
+		ConnectRoomSlotRange(HubIndex, EScrubbyCardinalDir::West, LeftX);
+		ConnectRoomSlotRange(HubIndex, EScrubbyCardinalDir::East, RightX);
+
+		// Connect Stage/CoreTop backstage exits up to RearY
+		if (CoreTopIndex != INDEX_NONE)
+		{
+			ConnectRoomSlotRange(CoreTopIndex, EScrubbyCardinalDir::North, RearY);
+		}
+
+		// Connect Foyer North corridor exits into LeftX/RightX
+		if (StartIndex != INDEX_NONE && PlacedDefinitions.IsValidIndex(StartIndex))
+		{
+			const FScrubbyPlacedRoom& StartRoom = Layout.PlacedRooms[StartIndex];
+			const TArray<FDoorApproachCandidate> StartSlots = BuildDoorApproachesForRoom(
+				PlacedDefinitions[StartIndex],
+				StartRoom.GridOrigin,
+				Layout.GridWidthCells,
+				Layout.GridHeightCells,
+				false,
+				false);
+
+			for (const FDoorApproachCandidate& Cand : StartSlots)
+			{
+				if (Cand.Direction != EScrubbyCardinalDir::North)
+				{
+					continue;
+				}
+				const int32 TargetX = (Cand.OutsideCell.X < CoreMinX) ? LeftX : RightX;
+				const int32 MinX = FMath::Min(Cand.OutsideCell.X, TargetX);
+				const int32 MaxX = FMath::Max(Cand.OutsideCell.X, TargetX);
+				for (int32 X = MinX; X <= MaxX; ++X)
+				{
+					TryCarveCell(X, Cand.OutsideCell.Y);
+				}
+
+				FScrubbyDoorwayPlacement Door;
+				Door.RoomIndex = StartIndex;
+				Door.RoomId = StartRoom.RoomId;
+				Door.RoomCell = Cand.RoomCell;
+				Door.OutsideCell = Cand.OutsideCell;
+				Door.DirectionFromRoom = Cand.Direction;
+				Door.ElevationDeltaCm = -StartRoom.ElevationCm;
+				AddDoorwayUnique(Layout, Door);
+			}
+		}
+	}
+
+	static void GenerateCorridorWindows(const FScrubbyMapGenSolverParams& Params, FScrubbyMapGenLayout& Layout)
+	{
+		Layout.CorridorWindows.Reset();
+		if (!Params.bGenerateCorridorWindows)
+		{
+			return;
+		}
+
+		int32 StartMinX = -1;
+		int32 StartMaxX = -1;
+		for (const FScrubbyPlacedRoom& Room : Layout.PlacedRooms)
+		{
+			if (Room.bIsStartRoom)
+			{
+				StartMinX = Room.GridOrigin.X;
+				StartMaxX = Room.GridOrigin.X + Room.SizeCells.X - 1;
+				break;
+			}
+		}
+
+		static const EScrubbyCardinalDir Dirs[4] = {
+			EScrubbyCardinalDir::North,
+			EScrubbyCardinalDir::East,
+			EScrubbyCardinalDir::South,
+			EScrubbyCardinalDir::West
+		};
+
+		const int32 MinDistSq = FMath::Square(FMath::Max(1, Params.MinWindowSpacingCells));
+
+		for (int32 Y = 0; Y < Layout.GridHeightCells; ++Y)
+		{
+			for (int32 X = 0; X < Layout.GridWidthCells; ++X)
+			{
+				const FIntPoint Cell(X, Y);
+				if (Layout.Cells[Layout.ToIndex(Cell)] != EScrubbyMapCellType::Corridor)
+				{
+					continue;
+				}
+
+				bool bTooClose = false;
+				for (const FScrubbyCorridorWindowPlacement& Existing : Layout.CorridorWindows)
+				{
+					const int32 DX = Cell.X - Existing.Cell.X;
+					const int32 DY = Cell.Y - Existing.Cell.Y;
+					if ((DX * DX + DY * DY) < MinDistSq)
+					{
+						bTooClose = true;
+						break;
+					}
+				}
+				if (bTooClose)
+				{
+					continue;
+				}
+
+				for (int32 d = 0; d < 4; ++d)
+				{
+					const EScrubbyCardinalDir Dir = Dirs[d];
+					const FIntPoint Outside = Cell + FScrubbyMapGenAlgorithm::DirToDelta(Dir);
+					if (Layout.IsValidCoord(Outside) && Layout.Cells[Layout.ToIndex(Outside)] != EScrubbyMapCellType::Empty)
+					{
+						continue;
+					}
+
+					// Keep front Bus/Van facade clean if corridor sits beside South edge of Foyer
+					if (Outside.Y < 0 && Outside.X >= StartMinX && Outside.X <= StartMaxX)
+					{
+						continue;
+					}
+
+					FScrubbyCorridorWindowPlacement Win;
+					Win.Cell = Cell;
+					Win.Side = Dir;
+					Layout.CorridorWindows.Add(Win);
+					break;
+				}
+			}
+		}
+	}
 } // namespace ScrubbyMapGenInternal
 
 FScrubbyMapGenSolverParams FScrubbyMapGenSolverParams::FromTheme(
@@ -870,6 +1146,7 @@ FScrubbyMapGenSolverParams FScrubbyMapGenSolverParams::FromTheme(
 	Params.MinFixedRoomSpacingCells = Theme->MinFixedRoomSpacingCells;
 	Params.OuterRoomPlacementMarginCells = Theme->OuterRoomPlacementMarginCells;
 	Params.bForceHubLoopEdge = Theme->bForceHubLoopEdge;
+	Params.bCarveHubBackstageCircuit = Theme->bCarveHubBackstageCircuit;
 	Params.ExtraLoopEdgeChance = Theme->ExtraLoopEdgeChance;
 	Params.EmptyCellCarveCost = Theme->EmptyCellCarveCost;
 	Params.ExistingCorridorCost = Theme->ExistingCorridorCost;
@@ -877,6 +1154,8 @@ FScrubbyMapGenSolverParams FScrubbyMapGenSolverParams::FromTheme(
 	Params.CorridorClump2x2Penalty = Theme->CorridorClump2x2Penalty;
 	Params.MaxRoomPlacementAttempts = Theme->MaxRoomPlacementAttempts;
 	Params.MaxSeedRetries = Theme->MaxSeedRetries;
+	Params.bGenerateCorridorWindows = Theme->LightingAndWindows.bGenerateCorridorWindows;
+	Params.MinWindowSpacingCells = Theme->LightingAndWindows.MinWindowSpacingCells;
 	Params.MinClearWalkwayWidthCm = Theme->MinClearWalkwayWidthCm;
 	Params.OptionalRoomCount = Theme->BaseOptionalRoomCount;
 	Params.ValidationRules = Theme->ValidationRules;
@@ -884,6 +1163,133 @@ FScrubbyMapGenSolverParams FScrubbyMapGenSolverParams::FromTheme(
 	Params.RequiredRandomRooms = Theme->RequiredRandomRooms;
 	Params.OptionalRoomPool = Theme->OptionalRoomPool;
 	Params.CorridorPropRules = Theme->CorridorPropRules;
+
+	auto ApplyPrefabClassOverride = [](UClass* PrefabClass, FScrubbyMapRoomDefinition& InOutDef)
+	{
+		const AScrubbyRoomPrefabBase* CDO = PrefabClass ? Cast<AScrubbyRoomPrefabBase>(PrefabClass->GetDefaultObject()) : nullptr;
+		if (!CDO)
+		{
+			return;
+		}
+
+		const FScrubbyMapRoomDefinition FromCDO = CDO->BuildRoomDefinition();
+		InOutDef.SizeCells = FromCDO.SizeCells;
+		if (FromCDO.DoorSlots.Num() > 0)
+		{
+			InOutDef.DoorSlots = FromCDO.DoorSlots;
+		}
+		if (!FromCDO.RoomCode.IsEmpty())
+		{
+			InOutDef.RoomCode = FromCDO.RoomCode;
+		}
+		if (!FromCDO.DisplayName.IsEmpty())
+		{
+			InOutDef.DisplayName = FromCDO.DisplayName;
+		}
+		if (FromCDO.RoleTags.Num() > 0)
+		{
+			InOutDef.RoleTags = FromCDO.RoleTags;
+		}
+		InOutDef.ElevationCm = FromCDO.ElevationCm;
+		InOutDef.bIsStartRoom = InOutDef.bIsStartRoom || FromCDO.bIsStartRoom;
+		InOutDef.bIsHubRoom = InOutDef.bIsHubRoom || FromCDO.bIsHubRoom;
+		InOutDef.bIsPuppetSpawnRoom = InOutDef.bIsPuppetSpawnRoom || FromCDO.bIsPuppetSpawnRoom;
+		InOutDef.bAllow90DegreeRotation = FromCDO.bAllow90DegreeRotation;
+		InOutDef.OptionalPoolWeight = FromCDO.OptionalPoolWeight;
+		InOutDef.bSkipGreyboxShell = InOutDef.bSkipGreyboxShell || FromCDO.bSkipGreyboxShell;
+		if (!FromCDO.FloorMaterialOverride.IsNull())
+		{
+			InOutDef.FloorMaterialOverride = FromCDO.FloorMaterialOverride;
+		}
+		if (!FromCDO.WallMaterialOverride.IsNull())
+		{
+			InOutDef.WallMaterialOverride = FromCDO.WallMaterialOverride;
+		}
+		if (!FromCDO.CeilingMaterialOverride.IsNull())
+		{
+			InOutDef.CeilingMaterialOverride = FromCDO.CeilingMaterialOverride;
+		}
+	};
+
+	// Pull authoritative SizeCells/DoorSlots/Materials from any BP_Room_* already assigned on fallback definitions
+	for (FScrubbyMapRoomDefinition& Room : Params.FixedRooms)
+	{
+		if (UClass* Loaded = Room.RoomPrefabClass.Get())
+		{
+			ApplyPrefabClassOverride(Loaded, Room);
+		}
+	}
+	for (FScrubbyMapRoomDefinition& Room : Params.RequiredRandomRooms)
+	{
+		if (UClass* Loaded = Room.RoomPrefabClass.Get())
+		{
+			ApplyPrefabClassOverride(Loaded, Room);
+		}
+	}
+	for (FScrubbyMapRoomDefinition& Room : Params.OptionalRoomPool)
+	{
+		if (UClass* Loaded = Room.RoomPrefabClass.Get())
+		{
+			ApplyPrefabClassOverride(Loaded, Room);
+		}
+	}
+
+	auto UpsertFromPrefabCDO = [](TArray<FScrubbyMapRoomDefinition>& TargetArray, const FScrubbyMapRoomDefinition& NewDef)
+	{
+		for (FScrubbyMapRoomDefinition& Existing : TargetArray)
+		{
+			if (Existing.RoomId == NewDef.RoomId)
+			{
+				FScrubbyMapRoomDefinition Merged = NewDef;
+				Merged.bIsStartRoom = Existing.bIsStartRoom || NewDef.bIsStartRoom;
+				Merged.bIsHubRoom = Existing.bIsHubRoom || NewDef.bIsHubRoom;
+				Merged.bIsPuppetSpawnRoom = Existing.bIsPuppetSpawnRoom || NewDef.bIsPuppetSpawnRoom;
+				if (Merged.RoleTags.IsEmpty())
+				{
+					Merged.RoleTags = Existing.RoleTags;
+				}
+				Existing = Merged;
+				return;
+			}
+		}
+		TargetArray.Add(NewDef);
+	};
+
+	for (const FScrubbyFixedRoomPrefabEntry& Entry : Theme->FixedRoomPrefabs)
+	{
+		if (UClass* Loaded = Entry.RoomPrefabClass.Get())
+		{
+			if (const AScrubbyRoomPrefabBase* CDO = Cast<AScrubbyRoomPrefabBase>(Loaded->GetDefaultObject()))
+			{
+				FScrubbyMapRoomDefinition Def = CDO->BuildRoomDefinition();
+				Def.bIsFixedRoom = true;
+				Def.FixedGridOrigin = Entry.FixedGridOrigin;
+				UpsertFromPrefabCDO(Params.FixedRooms, Def);
+			}
+		}
+	}
+
+	for (const TSoftClassPtr<AScrubbyRoomPrefabBase>& PrefabPtr : Theme->RequiredRoomPrefabs)
+	{
+		if (UClass* Loaded = PrefabPtr.Get())
+		{
+			if (const AScrubbyRoomPrefabBase* CDO = Cast<AScrubbyRoomPrefabBase>(Loaded->GetDefaultObject()))
+			{
+				UpsertFromPrefabCDO(Params.RequiredRandomRooms, CDO->BuildRoomDefinition());
+			}
+		}
+	}
+
+	for (const TSoftClassPtr<AScrubbyRoomPrefabBase>& PrefabPtr : Theme->OptionalRoomPrefabPool)
+	{
+		if (UClass* Loaded = PrefabPtr.Get())
+		{
+			if (const AScrubbyRoomPrefabBase* CDO = Cast<AScrubbyRoomPrefabBase>(Loaded->GetDefaultObject()))
+			{
+				UpsertFromPrefabCDO(Params.OptionalRoomPool, CDO->BuildRoomDefinition());
+			}
+		}
+	}
 
 	if (const FScrubbyMapDifficultyModifier* Mod = Theme->DifficultyModifiers.Find(Difficulty))
 	{
@@ -1985,6 +2391,9 @@ bool FScrubbyMapGenAlgorithm::GenerateSingleAttempt(
 		Stream,
 		OutLayout.SelectedGraphEdges);
 
+	// Step 4.5: Guaranteed Hub Backstage & Side Circuit (optional per Theme)
+	ScrubbyMapGenInternal::PreCarveHubBackstageCircuit(Params, PlacedDefinitions, Stream, OutLayout);
+
 	// Step 5: Door-Slot-Constrained A* Corridor Carving (shortest edges first to maximize reuse)
 	TArray<FScrubbyGraphEdge> EdgesToCarve;
 	for (const FScrubbyGraphEdge& Edge : OutLayout.SelectedGraphEdges)
@@ -2120,8 +2529,9 @@ bool FScrubbyMapGenAlgorithm::GenerateSingleAttempt(
 		return false;
 	}
 
-	// Step 7: Corridor Props (only generated for validated layouts)
+	// Step 7: Corridor Props & Exterior Windows (only generated for validated layouts)
 	ScrubbyMapGenInternal::GenerateCorridorPropPlacements(Params, Stream, OutLayout);
+	ScrubbyMapGenInternal::GenerateCorridorWindows(Params, OutLayout);
 	return true;
 }
 

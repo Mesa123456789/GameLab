@@ -4,9 +4,14 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "GameFramework/Actor.h"
+#include "GameFramework/Character.h"
+#include "GameFramework/Pawn.h"
+#include "Systems/MapGen/ScrubbyGhostSpawnDirectorComponent.h"
 #include "Systems/MapGen/ScrubbyMapGenAlgorithm.h"
 #include "Systems/MapGen/ScrubbyMapGenTypes.h"
 #include "Systems/MapGen/ScrubbyMapThemeDataAsset.h"
+#include "Systems/MapGen/ScrubbyRoomPrefabBase.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 	FMapGenDelaunayAndMSTTest,
@@ -156,6 +161,9 @@ bool FMapGenValidationBatchTest::RunTest(const FString& Parameters)
 		const bool bPassed = FScrubbyMapGenAlgorithm::GenerateValidatedLayout(Params, Seed, Layout);
 
 		TestTrue(FString::Printf(TEXT("Batch seed %d passed (%s)"), Seed, *Layout.ValidationReport.FailureReason), bPassed);
+		TestEqual(TEXT("Spacious 38x26 grid width"), Layout.GridWidthCells, 38);
+		TestEqual(TEXT("Spacious 38x26 grid height"), Layout.GridHeightCells, 26);
+		TestTrue(TEXT("Corridor windows generated"), Layout.CorridorWindows.Num() > 0);
 		TestTrue(TEXT("All rooms reachable"), Layout.ValidationReport.bAllRoomsReachable);
 		TestEqual(TEXT("9 total rooms placed (3 fixed + 6 random)"), Layout.PlacedRooms.Num(), 9);
 		TestEqual(TEXT("All 9 rooms reachable"), Layout.ValidationReport.ReachableRoomCount, 9);
@@ -220,9 +228,9 @@ bool FMapGenMultiThemeRotationTest::RunTest(const FString& Parameters)
 		return false;
 	}
 
-	// Slightly wider grid for 10 rooms (3 fixed + 6 required + 1 optional)
-	CustomTheme->GridWidthCells = 26;
-	CustomTheme->GridHeightCells = 16;
+	// Spacious 38x26 grid comfortably fits 10 rooms (3 fixed + 6 required + 1 optional)
+	CustomTheme->GridWidthCells = 38;
+	CustomTheme->GridHeightCells = 26;
 
 	// Enable 90-degree rotation on a random room and add an OptionalRoomPool entry + Hard modifier
 	for (FScrubbyMapRoomDefinition& Room : CustomTheme->RequiredRandomRooms)
@@ -266,6 +274,178 @@ bool FMapGenMultiThemeRotationTest::RunTest(const FString& Parameters)
 		}
 	}
 	TestTrue(TEXT("Optional room BonusArchive spawned on Hard"), bFoundOptional);
+
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FMapGenPrefabCDOAuthorityTest,
+	"ScrubbyBoo.MapGen.PrefabCDOAuthority",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::CommandletContext | EAutomationTestFlags::EngineFilter)
+
+bool FMapGenPrefabCDOAuthorityTest::RunTest(const FString& Parameters)
+{
+	const AScrubbyRoomPrefabBase* BaseCDO = GetDefault<AScrubbyRoomPrefabBase>();
+	TestNotNull(TEXT("AScrubbyRoomPrefabBase CDO exists"), BaseCDO);
+	if (!BaseCDO)
+	{
+		return false;
+	}
+
+	const FScrubbyMapRoomDefinition CDODef = BaseCDO->BuildRoomDefinition();
+	TestEqual(TEXT("Default CDO SizeCells is 3x3"), CDODef.SizeCells, FIntPoint(3, 3));
+	TestFalse(TEXT("CDO RoomPrefabClass is populated"), CDODef.RoomPrefabClass.IsNull());
+
+	UScrubbyMapThemeDataAsset* Theme = NewObject<UScrubbyMapThemeDataAsset>(GetTransientPackage());
+	TestNotNull(TEXT("Created transient theme for CDO test"), Theme);
+	if (!Theme)
+	{
+		return false;
+	}
+
+	// Put a deliberately mismatched fallback (1x1) with matching RoomId, then add CDO to RequiredRoomPrefabs
+	FScrubbyMapRoomDefinition StaleFallback;
+	StaleFallback.RoomId = CDODef.RoomId;
+	StaleFallback.SizeCells = FIntPoint(1, 1);
+	Theme->RequiredRandomRooms.Add(StaleFallback);
+	Theme->RequiredRoomPrefabs.Add(TSoftClassPtr<AScrubbyRoomPrefabBase>(AScrubbyRoomPrefabBase::StaticClass()));
+
+	const FScrubbyMapGenSolverParams Params = FScrubbyMapGenSolverParams::FromTheme(Theme, EScrubbyMissionDifficulty::Normal);
+
+	int32 FoundMatches = 0;
+	FIntPoint ResolvedSize = FIntPoint::ZeroValue;
+	for (const FScrubbyMapRoomDefinition& R : Params.RequiredRandomRooms)
+	{
+		if (R.RoomId == CDODef.RoomId)
+		{
+			++FoundMatches;
+			ResolvedSize = R.SizeCells;
+		}
+	}
+
+	TestEqual(TEXT("Prefab upserted without duplicating RoomId"), FoundMatches, 1);
+	TestEqual(TEXT("CDO SizeCells (3x3) overrode stale fallback (1x1)"), ResolvedSize, FIntPoint(3, 3));
+
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FMapGenGhostDirectorRosterAndSafeZoneTest,
+	"ScrubbyBoo.MapGen.GhostDirectorRosterAndSafeZone",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::CommandletContext | EAutomationTestFlags::EngineFilter)
+
+bool FMapGenGhostDirectorRosterAndSafeZoneTest::RunTest(const FString& Parameters)
+{
+	UScrubbyMapThemeDataAsset* Theme = NewObject<UScrubbyMapThemeDataAsset>(GetTransientPackage());
+	TestNotNull(TEXT("Created transient theme"), Theme);
+	if (!Theme)
+	{
+		return false;
+	}
+
+	FRandomStream Stream(1337);
+	UClass* TierClasses[3] = { AActor::StaticClass(), APawn::StaticClass(), ACharacter::StaticClass() };
+	const EScrubbyGhostTier Tiers[3] = { EScrubbyGhostTier::Tier1, EScrubbyGhostTier::Tier2, EScrubbyGhostTier::Tier3 };
+	for (int32 t = 0; t < 3; ++t)
+	{
+		FScrubbyGhostPoolEntry PoolEntry;
+		PoolEntry.GhostClass = TierClasses[t];
+		PoolEntry.Tier = Tiers[t];
+		PoolEntry.MaxInstancesPerMatch = 1;
+		Theme->GhostDirectorConfig.TierGhostPool.Add(PoolEntry);
+	}
+
+	// 1. Verify R.E.P.O.-adapted difficulty roster counts & no-duplicate enforcement
+	const TArray<FScrubbyGhostPoolEntry> EasyRoster = UScrubbyGhostSpawnDirectorComponent::RollRosterEntries(
+		Theme->GhostDirectorConfig, EScrubbyMissionDifficulty::Easy, Stream);
+	const TArray<FScrubbyGhostPoolEntry> NormalRoster = UScrubbyGhostSpawnDirectorComponent::RollRosterEntries(
+		Theme->GhostDirectorConfig, EScrubbyMissionDifficulty::Normal, Stream);
+	const TArray<FScrubbyGhostPoolEntry> HardUniqueRoster = UScrubbyGhostSpawnDirectorComponent::RollRosterEntries(
+		Theme->GhostDirectorConfig, EScrubbyMissionDifficulty::Hard, Stream);
+
+	TestEqual(TEXT("Easy difficulty rolls 2 unique ghosts (1 T1 + 0 T2 + 1 T3)"), EasyRoster.Num(), 2);
+	TestEqual(TEXT("Normal difficulty rolls 3 unique ghosts (1 T1 + 1 T2 + 1 T3)"), NormalRoster.Num(), 3);
+	TestEqual(TEXT("Hard caps at 3 unique ghosts when MaxInstancesPerMatch == 1 (no duplicates)"), HardUniqueRoster.Num(), 3);
+
+	FScrubbyGhostDirectorConfig UnlimitedCfg = Theme->GhostDirectorConfig;
+	for (FScrubbyGhostPoolEntry& Entry : UnlimitedCfg.TierGhostPool)
+	{
+		Entry.MaxInstancesPerMatch = 0;
+	}
+	const TArray<FScrubbyGhostPoolEntry> HardUnlimitedRoster = UScrubbyGhostSpawnDirectorComponent::RollRosterEntries(
+		UnlimitedCfg, EScrubbyMissionDifficulty::Hard, Stream);
+	TestEqual(TEXT("Hard rolls all 6 slots when MaxInstancesPerMatch == 0"), HardUnlimitedRoster.Num(), 6);
+
+	// 2. Verify Tier 3 Swarm Substitution expands the T3 slot into Pack.Count slots
+	FScrubbyGhostDirectorConfig SwarmConfig = Theme->GhostDirectorConfig;
+	SwarmConfig.Tier3SwarmSubstitutionChance = 1.0f;
+	FScrubbyGhostSwarmPack Pack;
+	Pack.PackId = TEXT("BangerTest");
+	Pack.SwarmMemberClass = AActor::StaticClass();
+	Pack.Count = 6;
+	SwarmConfig.Tier3SwarmPacks.Add(Pack);
+
+	const TArray<FScrubbyGhostPoolEntry> SwarmRoster = UScrubbyGhostSpawnDirectorComponent::RollRosterEntries(
+		SwarmConfig, EScrubbyMissionDifficulty::Normal, Stream);
+	TestEqual(TEXT("Normal + forced 6-member Tier 3 Swarm Substitution yields 8 slots (1+1+6)"), SwarmRoster.Num(), 8);
+
+	// 3. Verify Respawn Cooldown time decay and 3x kill penalty
+	FRandomStream FixedMinStream(42);
+	FScrubbyGhostDirectorConfig DeterministicCooldownCfg = Theme->GhostDirectorConfig;
+	DeterministicCooldownCfg.BaseRespawnCooldownMinSeconds = 100.0f;
+	DeterministicCooldownCfg.BaseRespawnCooldownMaxSeconds = 100.0f;
+	DeterministicCooldownCfg.MinDecayedRespawnCooldownSeconds = 2.0f;
+	DeterministicCooldownCfg.RespawnDecayFullDurationSeconds = 1200.0f;
+	DeterministicCooldownCfg.KillRespawnCooldownMultiplier = 3.0f;
+
+	const float EarlyNormal = UScrubbyGhostSpawnDirectorComponent::ComputeDecayedRespawnCooldown(
+		DeterministicCooldownCfg, 0.0f, FixedMinStream, false);
+	const float EarlyKilled = UScrubbyGhostSpawnDirectorComponent::ComputeDecayedRespawnCooldown(
+		DeterministicCooldownCfg, 0.0f, FixedMinStream, true);
+	const float LateNormal = UScrubbyGhostSpawnDirectorComponent::ComputeDecayedRespawnCooldown(
+		DeterministicCooldownCfg, 1200.0f, FixedMinStream, false);
+
+	TestTrue(TEXT("Early respawn cooldown == 100s"), FMath::IsNearlyEqual(EarlyNormal, 100.0f, 0.1f));
+	TestTrue(TEXT("Killed respawn cooldown triples to 300s"), FMath::IsNearlyEqual(EarlyKilled, 300.0f, 0.1f));
+	TestTrue(TEXT("Late respawn cooldown decays to 2s"), FMath::IsNearlyEqual(LateNormal, 2.0f, 0.1f));
+
+	// 4. Verify Safe-Zone Respawn excludes player's current room and adjacent rooms
+	FScrubbyMapGenLayout Layout;
+	const FScrubbyMapGenSolverParams Params = FScrubbyMapGenSolverParams::FromTheme(Theme, EScrubbyMissionDifficulty::Normal);
+	TestTrue(TEXT("Theatre layout generated for safe-zone test"), FScrubbyMapGenAlgorithm::GenerateValidatedLayout(Params, 2026, Layout));
+
+	// Pick room index 1 (Auditorium) and place a simulated player at its center
+	const int32 OccupiedRoom = 1;
+	const FVector PlayerPos = UScrubbyGhostSpawnDirectorComponent::ComputeRoomWorldCenter(Layout, FTransform::Identity, OccupiedRoom);
+	const TArray<int32> SafeRooms = UScrubbyGhostSpawnDirectorComponent::GatherSafeRespawnRoomIndices(
+		Layout, { PlayerPos }, FTransform::Identity);
+
+	TestFalse(TEXT("Occupied room is excluded from safe respawn list"), SafeRooms.Contains(OccupiedRoom));
+	for (const FScrubbyGraphEdge& Edge : Layout.SelectedGraphEdges)
+	{
+		if (Edge.NodeA == OccupiedRoom)
+		{
+			TestFalse(TEXT("Adjacent room B excluded from safe respawn list"), SafeRooms.Contains(Edge.NodeB));
+		}
+		else if (Edge.NodeB == OccupiedRoom)
+		{
+			TestFalse(TEXT("Adjacent room A excluded from safe respawn list"), SafeRooms.Contains(Edge.NodeA));
+		}
+	}
+
+	// 5. Verify Furthest-Rooms sort order & Puppet Storage exclusion for spreading non-Puppet ghosts
+	const TArray<int32> SortedNonPuppet = UScrubbyGhostSpawnDirectorComponent::GatherRoomsSortedFurthestFromAnchor(
+		Layout, FVector::ZeroVector, FTransform::Identity, true);
+	TestTrue(TEXT("At least 2 distinct furthest non-Puppet rooms returned"), SortedNonPuppet.Num() >= 2);
+	double PrevDistSq = TNumericLimits<double>::Max();
+	for (int32 RoomIdx : SortedNonPuppet)
+	{
+		TestFalse(TEXT("PuppetStorage excluded from non-Puppet furthest list"), Layout.PlacedRooms[RoomIdx].bIsPuppetSpawnRoom);
+		const FVector RoomCenter = UScrubbyGhostSpawnDirectorComponent::ComputeRoomWorldCenter(Layout, FTransform::Identity, RoomIdx);
+		const double DistSq = FVector::DistSquared2D(FVector::ZeroVector, RoomCenter);
+		TestTrue(TEXT("Rooms sorted in descending distance from Bus anchor"), DistSq <= PrevDistSq + 1.0);
+		PrevDistSq = DistSq;
+	}
 
 	return true;
 }

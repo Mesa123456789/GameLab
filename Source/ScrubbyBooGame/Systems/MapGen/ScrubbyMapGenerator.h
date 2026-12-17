@@ -11,7 +11,9 @@
 
 class UAudioComponent;
 class UHierarchicalInstancedStaticMeshComponent;
+class ULightComponent;
 class UMaterialInterface;
+class UScrubbyGhostSpawnDirectorComponent;
 class UScrubbyMapMarkerComponent;
 class UScrubbyMapThemeDataAsset;
 class UStaticMesh;
@@ -122,6 +124,10 @@ public:
 	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|MapGen")
 	UScrubbyMapThemeDataAsset* GetActiveTheme() const { return ActiveLoadedTheme; }
 
+	/** Returns the R.E.P.O.-style Ghost Spawn & Relocation Director component managing ghost rosters and off-screen relocations. */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|GhostDirector")
+	UScrubbyGhostSpawnDirectorComponent* GetGhostSpawnDirector() const { return GhostSpawnDirector; }
+
 	/** O(1) location lookup returning the Room DisplayName or Corridor Name (e.g., "THEATER LOBBY", "09-A") for HUD. */
 	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|MapGen")
 	FText GetZoneNameAtLocation(const FVector& WorldLocation) const;
@@ -203,6 +209,10 @@ protected:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "ScrubbyBoo|MapGen")
 	TObjectPtr<UAudioComponent> AmbienceAudioComponent;
 
+	/** Server-authoritative R.E.P.O.-style Ghost Spawn & Relocation Director. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "ScrubbyBoo|GhostDirector")
+	TObjectPtr<UScrubbyGhostSpawnDirectorComponent> GhostSpawnDirector;
+
 	/** Fallback 100x100x100 cm unit cube mesh (/Engine/BasicShapes/Cube) used when Theme meshes are unassigned. */
 	UPROPERTY()
 	TObjectPtr<UStaticMesh> FallbackUnitCubeMesh;
@@ -227,12 +237,6 @@ protected:
 	void OnRep_MapSeedState();
 
 private:
-	struct FPendingGhostSpawn
-	{
-		TSubclassOf<AActor> GhostClass;
-		FTransform WorldTransform = FTransform::Identity;
-	};
-
 	struct FLocalTileRect
 	{
 		FVector Center = FVector::ZeroVector;
@@ -246,6 +250,7 @@ private:
 	void BuildHISMGeometry(const UScrubbyMapThemeDataAsset* Theme);
 	void ApplyThemeAtmosphere(const UScrubbyMapThemeDataAsset* Theme);
 	void SpawnRoomsAndDoors(const UScrubbyMapThemeDataAsset* Theme);
+	void SpawnGeneratedLights(const UScrubbyMapThemeDataAsset* Theme);
 	void SpawnGameplayActorsOnServer(const UScrubbyMapThemeDataAsset* Theme);
 	void TriggerNavMeshRebuild();
 
@@ -285,8 +290,10 @@ private:
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<AActor>> SpawnedPatrolTargets;
 
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<ULightComponent>> SpawnedGeneratedLights;
+
 	FScrubbyMapGenLayout CurrentLayout;
-	TArray<FPendingGhostSpawn> PendingGhostSpawns;
 	FBox GeneratedLocalBounds = FBox(ForceInit);
 
 	TSharedPtr<FStreamableHandle> ActiveAsyncLoadHandle;

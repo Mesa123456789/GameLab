@@ -5,7 +5,10 @@
 #include "Components/AudioComponent.h"
 #include "Components/ExponentialHeightFogComponent.h"
 #include "Components/HierarchicalInstancedStaticMeshComponent.h"
+#include "Components/LightComponent.h"
+#include "Components/PointLightComponent.h"
 #include "Components/SkyLightComponent.h"
+#include "Components/SpotLightComponent.h"
 #include "DrawDebugHelpers.h"
 #include "Engine/AssetManager.h"
 #include "Engine/CollisionProfile.h"
@@ -27,12 +30,19 @@
 #include "Sound/SoundBase.h"
 #include "Systems/Cleaning/ScrubbyCleanableComponent.h"
 #include "Systems/Cleaning/ScrubbyCleaningProgressComponent.h"
+#include "Systems/MapGen/ScrubbyGhostSpawnDirectorComponent.h"
 #include "Systems/MapGen/ScrubbyMapGenAlgorithm.h"
 #include "Systems/MapGen/ScrubbyMapMarkerComponent.h"
 #include "Systems/MapGen/ScrubbyMapRoomInterface.h"
 #include "Systems/MapGen/ScrubbyMapThemeDataAsset.h"
+#include "Systems/MapGen/ScrubbyRoomPrefabBase.h"
 #include "Systems/Mission/ScrubbyMissionPlayerState.h"
 #include "UObject/ConstructorHelpers.h"
+
+namespace
+{
+	static const FName ScrubbyMapGenOwnedTag(TEXT("ScrubbyMapGenOwned"));
+}
 
 namespace ScrubbyMapGenConsole
 {
@@ -136,6 +146,21 @@ namespace ScrubbyMapGenConsole
 				}
 			}
 		}));
+
+	static FAutoConsoleCommandWithWorldAndArgs CmdGhostDirectorStatus(
+		TEXT("ScrubbyMapGen.GhostDirectorStatus"),
+		TEXT("Logs the active Ghost Spawn Director slot states and timers on the server."),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>&, UWorld* World)
+		{
+			const AScrubbyMapGenerator* Gen = FindFirstGenerator(World);
+			const UScrubbyGhostSpawnDirectorComponent* Director = Gen ? Gen->GetGhostSpawnDirector() : nullptr;
+			if (!Director)
+			{
+				UE_LOG(LogScrubbyBooGame, Warning, TEXT("[GhostDirector] No AScrubbyMapGenerator / GhostSpawnDirector in world."));
+				return;
+			}
+			UE_LOG(LogScrubbyBooGame, Log, TEXT("[GhostDirector]\n%s"), *Director->BuildDebugStatusString());
+		}));
 } // namespace ScrubbyMapGenConsole
 
 AScrubbyMapGenerator::AScrubbyMapGenerator()
@@ -151,6 +176,8 @@ AScrubbyMapGenerator::AScrubbyMapGenerator()
 	AmbienceAudioComponent = CreateDefaultSubobject<UAudioComponent>(TEXT("AmbienceAudioComponent"));
 	AmbienceAudioComponent->SetupAttachment(GeneratorRoot);
 	AmbienceAudioComponent->bAutoActivate = false;
+
+	GhostSpawnDirector = CreateDefaultSubobject<UScrubbyGhostSpawnDirectorComponent>(TEXT("GhostSpawnDirector"));
 
 	static ConstructorHelpers::FObjectFinder<UStaticMesh> CubeFinder(TEXT("/Engine/BasicShapes/Cube.Cube"));
 	if (CubeFinder.Succeeded())
@@ -226,10 +253,24 @@ void AScrubbyMapGenerator::ServerGenerateMap(
 
 	UScrubbyMapThemeDataAsset* ResolvedTheme = OverrideTheme ? OverrideTheme : DefaultTheme.Get();
 	const UScrubbyMapThemeDataAsset* EffectiveTheme = ResolvedTheme ? ResolvedTheme : ResolveFallbackTransientTheme();
+	if (EffectiveTheme)
+	{
+		EffectiveTheme->LoadRoomPrefabClassesSynchronous();
+	}
 
-	const int32 RequestedSeed = (InSeed != 0)
-		? InSeed
-		: ((PreviewSeed != 0) ? PreviewSeed : FMath::RandRange(1, MAX_int32 - 1000));
+	int32 RequestedSeed = InSeed;
+	if (RequestedSeed == 0)
+	{
+		if (PreviewSeed != 0)
+		{
+			RequestedSeed = PreviewSeed;
+		}
+		else
+		{
+			const int32 GuidSeed = static_cast<int32>(FGuid::NewGuid().A & 0x7fffffffu);
+			RequestedSeed = (GuidSeed != 0) ? GuidSeed : 2026;
+		}
+	}
 
 	const FScrubbyMapGenSolverParams Params = FScrubbyMapGenSolverParams::FromTheme(EffectiveTheme, InDifficulty);
 	FScrubbyMapGenLayout ValidatedLayout;
@@ -385,6 +426,11 @@ void AScrubbyMapGenerator::StartAsyncLoadAndBuild()
 
 void AScrubbyMapGenerator::ClearGeneratedMap()
 {
+	if (GhostSpawnDirector)
+	{
+		GhostSpawnDirector->StopAndClearDirector();
+	}
+
 	if (UWorld* World = GetWorld())
 	{
 		World->GetTimerManager().ClearTimer(ClientReadyRetryTimerHandle);
@@ -395,6 +441,26 @@ void AScrubbyMapGenerator::ClearGeneratedMap()
 		if (IsValid(Bucket))
 		{
 			Bucket->ClearInstances();
+		}
+	}
+
+	// Sweep any orphaned dynamic HISM components (e.g., serialized into .umap before RF_Transient was enforced)
+	TArray<UHierarchicalInstancedStaticMeshComponent*> AllHISMs;
+	GetComponents<UHierarchicalInstancedStaticMeshComponent>(AllHISMs);
+	for (UHierarchicalInstancedStaticMeshComponent* HISM : AllHISMs)
+	{
+		if (IsValid(HISM) && !HISM->IsDefaultSubobject() && !HISMBuckets.Contains(HISM))
+		{
+			HISM->ClearInstances();
+			HISM->DestroyComponent();
+		}
+	}
+	HISMBuckets.RemoveAll([](const TObjectPtr<UHierarchicalInstancedStaticMeshComponent>& Entry) { return !IsValid(Entry); });
+	for (auto It = HISMBucketMap.CreateIterator(); It; ++It)
+	{
+		if (!IsValid(It.Value()))
+		{
+			It.RemoveCurrent();
 		}
 	}
 
@@ -428,12 +494,63 @@ void AScrubbyMapGenerator::ClearGeneratedMap()
 		SpawnedPatrolTargets.Reset();
 	}
 
+	for (ULightComponent* LightComp : SpawnedGeneratedLights)
+	{
+		if (IsValid(LightComp))
+		{
+			LightComp->DestroyComponent();
+		}
+	}
+	SpawnedGeneratedLights.Reset();
+
+	// Sweep any orphaned dynamic LightComponents owned by this generator
+	TArray<ULightComponent*> AllLights;
+	GetComponents<ULightComponent>(AllLights);
+	for (ULightComponent* LightComp : AllLights)
+	{
+		if (IsValid(LightComp) && !LightComp->IsDefaultSubobject() && (LightComp->ComponentTags.Contains(ScrubbyMapGenOwnedTag) || !GetWorld() || !GetWorld()->IsGameWorld()))
+		{
+			LightComp->DestroyComponent();
+		}
+	}
+
+	// Sweep any orphaned spawned map actors (including leaked BP_Room_* previously saved into the .umap)
+	if (UWorld* World = GetWorld())
+	{
+		TArray<AActor*> OrphanedActors;
+		for (TActorIterator<AActor> It(World); It; ++It)
+		{
+			AActor* Candidate = *It;
+			if (!IsValid(Candidate) || Candidate == this)
+			{
+				continue;
+			}
+			const bool bIsOwnedOrRoomPrefab = Candidate->Tags.Contains(ScrubbyMapGenOwnedTag)
+				|| Candidate->GetOwner() == this
+				|| Candidate->IsA<AScrubbyRoomPrefabBase>();
+			if (!bIsOwnedOrRoomPrefab)
+			{
+				continue;
+			}
+			if (!Candidate->GetIsReplicated() || HasAuthority() || !World->IsGameWorld())
+			{
+				OrphanedActors.Add(Candidate);
+			}
+		}
+		for (AActor* Orphan : OrphanedActors)
+		{
+			if (IsValid(Orphan))
+			{
+				Orphan->Destroy();
+			}
+		}
+	}
+
 	if (AmbienceAudioComponent && AmbienceAudioComponent->IsPlaying())
 	{
 		AmbienceAudioComponent->Stop();
 	}
 
-	PendingGhostSpawns.Reset();
 	GeneratedLocalBounds.Init();
 	bLocalMapBuilt = false;
 	OnMapCleared.Broadcast();
@@ -476,9 +593,19 @@ void AScrubbyMapGenerator::BuildMapFromLoadedTheme()
 		Door.WorldTransform = LayoutLocalToWorld(RawDoorPos, DoorRot);
 	}
 
+	for (FScrubbyCorridorWindowPlacement& Win : CurrentLayout.CorridorWindows)
+	{
+		const FIntPoint Delta = FScrubbyMapGenAlgorithm::DirToDelta(Win.Side);
+		const FVector RawWinPos = FScrubbyMapGenAlgorithm::GridCellToLocalCenter(Win.Cell, CurrentLayout.CellSizeCm, 0.0f)
+			+ FVector(Delta.Y, Delta.X, 0.0f) * (0.5f * CurrentLayout.CellSizeCm);
+		const FRotator WinRot(0.0f, FScrubbyMapGenAlgorithm::DirToYawDegrees(Win.Side), 0.0f);
+		Win.WorldTransform = LayoutLocalToWorld(RawWinPos, WinRot);
+	}
+
 	BuildHISMGeometry(Theme);
 	ApplyThemeAtmosphere(Theme);
 	SpawnRoomsAndDoors(Theme);
+	SpawnGeneratedLights(Theme);
 
 	if (HasAuthority() && bSpawnGameplayActorsOnServer && GetWorld() && GetWorld()->IsGameWorld())
 	{
@@ -558,12 +685,14 @@ UHierarchicalInstancedStaticMeshComponent* AScrubbyMapGenerator::GetOrCreateHISM
 		}
 	}
 
-	UHierarchicalInstancedStaticMeshComponent* NewHISM = NewObject<UHierarchicalInstancedStaticMeshComponent>(this);
+	const EObjectFlags CompFlags = (GetWorld() && !GetWorld()->IsGameWorld()) ? RF_Transient : RF_NoFlags;
+	UHierarchicalInstancedStaticMeshComponent* NewHISM = NewObject<UHierarchicalInstancedStaticMeshComponent>(this, NAME_None, CompFlags);
 	if (!NewHISM)
 	{
 		return nullptr;
 	}
 
+	NewHISM->ComponentTags.AddUnique(ScrubbyMapGenOwnedTag);
 	NewHISM->SetupAttachment(GeneratorRoot);
 	NewHISM->SetStaticMesh(EffectiveMesh);
 	if (Material)
@@ -617,12 +746,18 @@ void AScrubbyMapGenerator::BuildHISMGeometry(const UScrubbyMapThemeDataAsset* Th
 	UMaterialInterface* DefaultCeilingMat = Theme ? Cast<UMaterialInterface>(Theme->CeilingMaterial.Get()) : nullptr;
 	UMaterialInterface* DefaultWallMat = Theme ? Cast<UMaterialInterface>(Theme->WallMaterial.Get()) : nullptr;
 	UMaterialInterface* StageFloorMat = Theme ? Cast<UMaterialInterface>(Theme->StageFloorMaterial.Get()) : nullptr;
+	UMaterialInterface* WindowGlassMat = Theme ? Cast<UMaterialInterface>(Theme->LightingAndWindows.WindowGlassMaterial.Get()) : nullptr;
 
 	UHierarchicalInstancedStaticMeshComponent* DefaultFloorHISM = GetOrCreateHISMBucket(FloorMesh, DefaultFloorMat, TEXT("Floor"));
 	UHierarchicalInstancedStaticMeshComponent* DefaultCeilingHISM = GetOrCreateHISMBucket(CeilingMesh, DefaultCeilingMat, TEXT("Ceiling"));
 	UHierarchicalInstancedStaticMeshComponent* DefaultWallHISM = GetOrCreateHISMBucket(WallMesh, DefaultWallMat, TEXT("Wall"));
 	UHierarchicalInstancedStaticMeshComponent* PillarHISM = GetOrCreateHISMBucket(PillarMesh ? PillarMesh : WallMesh, DefaultWallMat, TEXT("Pillar"));
 	UHierarchicalInstancedStaticMeshComponent* StepHISM = GetOrCreateHISMBucket(StepMesh ? StepMesh : FloorMesh, DefaultFloorMat, TEXT("Step"));
+	UHierarchicalInstancedStaticMeshComponent* WindowGlassHISM = GetOrCreateHISMBucket(WallMesh, WindowGlassMat, TEXT("WindowGlass"));
+	if (WindowGlassHISM)
+	{
+		WindowGlassHISM->SetCastShadow(false);
+	}
 
 	auto GetCellElevation = [this](const FIntPoint& Cell) -> float
 	{
@@ -660,6 +795,18 @@ void AScrubbyMapGenerator::BuildHISMGeometry(const UScrubbyMapThemeDataAsset* Th
 		EdgeDoorLookup.Add(MakeEdgeKey(Door.RoomCell, Door.OutsideCell), Entry);
 	}
 
+	TSet<FString> EdgeWindowLookup;
+	for (const FScrubbyCorridorWindowPlacement& Win : CurrentLayout.CorridorWindows)
+	{
+		const FIntPoint Outside = Win.Cell + FScrubbyMapGenAlgorithm::DirToDelta(Win.Side);
+		EdgeWindowLookup.Add(MakeEdgeKey(Win.Cell, Outside));
+	}
+
+	auto IsRoomShellSkipped = [this](int32 InRoomIdx) -> bool
+	{
+		return CurrentLayout.PlacedRooms.IsValidIndex(InRoomIdx) && CurrentLayout.PlacedRooms[InRoomIdx].bSkipGreyboxShell;
+	};
+
 	// 1. Floors, Ceilings & Stage Plinths
 	for (int32 Y = 0; Y < CurrentLayout.GridHeightCells; ++Y)
 	{
@@ -673,6 +820,10 @@ void AScrubbyMapGenerator::BuildHISMGeometry(const UScrubbyMapThemeDataAsset* Th
 			}
 
 			const int32 RoomIdx = CurrentLayout.CellRoomIndex[Idx];
+			if (IsRoomShellSkipped(RoomIdx))
+			{
+				continue;
+			}
 			const float Elev = GetCellElevation(Cell);
 			const FVector Center = LayoutLocalToShiftedLocal(FScrubbyMapGenAlgorithm::GridCellToLocalCenter(Cell, CellSize, Elev));
 
@@ -681,7 +832,7 @@ void AScrubbyMapGenerator::BuildHISMGeometry(const UScrubbyMapThemeDataAsset* Th
 			if (CurrentLayout.PlacedRooms.IsValidIndex(RoomIdx))
 			{
 				const FScrubbyPlacedRoom& PR = CurrentLayout.PlacedRooms[RoomIdx];
-				if (UMaterialInterface* OverrideFloor = Cast<UMaterialInterface>(PR.FloorMaterialOverride.Get()))
+				if (UMaterialInterface* OverrideFloor = PR.FloorMaterialOverride.IsNull() ? nullptr : Cast<UMaterialInterface>(PR.FloorMaterialOverride.LoadSynchronous()))
 				{
 					RoomFloorMat = OverrideFloor;
 				}
@@ -690,7 +841,7 @@ void AScrubbyMapGenerator::BuildHISMGeometry(const UScrubbyMapThemeDataAsset* Th
 					RoomFloorMat = StageFloorMat;
 				}
 
-				if (UMaterialInterface* OverrideCeiling = Cast<UMaterialInterface>(PR.CeilingMaterialOverride.Get()))
+				if (UMaterialInterface* OverrideCeiling = PR.CeilingMaterialOverride.IsNull() ? nullptr : Cast<UMaterialInterface>(PR.CeilingMaterialOverride.LoadSynchronous()))
 				{
 					RoomCeilingMat = OverrideCeiling;
 				}
@@ -805,6 +956,16 @@ void AScrubbyMapGenerator::BuildHISMGeometry(const UScrubbyMapThemeDataAsset* Th
 					continue;
 				}
 
+				// Skip greybox outer shell when a room opted out (bSkipGreyboxShell)
+				const bool bSkipA = IsRoomShellSkipped(RoomIdx);
+				const bool bSkipB = IsRoomShellSkipped(NeighborRoomIdx);
+				if ((bSkipA && NeighborType == EScrubbyMapCellType::Empty)
+					|| (bSkipB && CellType == EScrubbyMapCellType::Empty)
+					|| (bSkipA && bSkipB))
+				{
+					continue;
+				}
+
 				const float ElevB = bNeighborInBounds ? GetCellElevation(Neighbor) : 0.0f;
 				const float MinZ = FMath::Min(ElevA, ElevB);
 				const float MaxTopZ = FMath::Max(ElevA, ElevB) + WallH;
@@ -898,12 +1059,39 @@ void AScrubbyMapGenerator::BuildHISMGeometry(const UScrubbyMapThemeDataAsset* Th
 				}
 				else
 				{
-					// Solid wall
-					AddBoxInstance(
-						DefaultWallHISM,
-						EdgeMid + FVector(0.0, 0.0, (MinZ + MaxTopZ) * 0.5f),
-						FVector(WallT, CellSize, SpanH),
-						EdgeRot);
+					const bool bHasCorridorWindow = EdgeWindowLookup.Contains(EdgeKey);
+					if (bHasCorridorWindow && Theme)
+					{
+						const float WinW = FMath::Clamp(Theme->LightingAndWindows.WindowWidthCm, 40.0f, CellSize - 20.0f);
+						const float WinSill = FMath::Clamp(Theme->LightingAndWindows.WindowSillHeightCm, 10.0f, WallH - 60.0f);
+						const float WinH = FMath::Clamp(Theme->LightingAndWindows.WindowHeightCm, 40.0f, WallH - WinSill - 10.0f);
+						const float JambW = (CellSize - WinW) * 0.5f;
+						const float JambOffsetY = (WinW + JambW) * 0.5f;
+
+						// Sill wall below window
+						AddBoxInstance(DefaultWallHISM, EdgeMid + FVector(0.0, 0.0, MinZ + WinSill * 0.5f), FVector(WallT, CellSize, WinSill), EdgeRot);
+						// Header wall above window
+						const float TopBottom = MinZ + WinSill + WinH;
+						const float TopH = MaxTopZ - TopBottom;
+						if (TopH > 1.0f)
+						{
+							AddBoxInstance(DefaultWallHISM, EdgeMid + FVector(0.0, 0.0, (TopBottom + MaxTopZ) * 0.5f), FVector(WallT, CellSize, TopH), EdgeRot);
+						}
+						// Left & Right window jambs
+						AddBoxInstance(DefaultWallHISM, EdgeMid + EdgeRot.RotateVector(FVector(0.0, -JambOffsetY, MinZ + WinSill + WinH * 0.5f)), FVector(WallT, JambW, WinH), EdgeRot);
+						AddBoxInstance(DefaultWallHISM, EdgeMid + EdgeRot.RotateVector(FVector(0.0, JambOffsetY, MinZ + WinSill + WinH * 0.5f)), FVector(WallT, JambW, WinH), EdgeRot);
+						// Translucent glass pane (no shadows)
+						AddBoxInstance(WindowGlassHISM, EdgeMid + FVector(0.0, 0.0, MinZ + WinSill + WinH * 0.5f), FVector(6.0f, WinW, WinH), EdgeRot);
+					}
+					else
+					{
+						// Solid wall
+						AddBoxInstance(
+							DefaultWallHISM,
+							EdgeMid + FVector(0.0, 0.0, (MinZ + MaxTopZ) * 0.5f),
+							FVector(WallT, CellSize, SpanH),
+							EdgeRot);
+					}
 
 					// Optional inward-facing room wall lining if the room overrides WallMaterial
 					auto TryEmitRoomWallLining = [&](int32 SideRoomIdx, const FRotator& OutwardRot)
@@ -912,7 +1100,9 @@ void AScrubbyMapGenerator::BuildHISMGeometry(const UScrubbyMapThemeDataAsset* Th
 						{
 							return;
 						}
-						UMaterialInterface* RoomWallMat = Cast<UMaterialInterface>(CurrentLayout.PlacedRooms[SideRoomIdx].WallMaterialOverride.Get());
+						UMaterialInterface* RoomWallMat = CurrentLayout.PlacedRooms[SideRoomIdx].WallMaterialOverride.IsNull()
+							? nullptr
+							: Cast<UMaterialInterface>(CurrentLayout.PlacedRooms[SideRoomIdx].WallMaterialOverride.LoadSynchronous());
 						if (!RoomWallMat || RoomWallMat == DefaultWallMat)
 						{
 							return;
@@ -1056,9 +1246,14 @@ void AScrubbyMapGenerator::SpawnRoomsAndDoors(const UScrubbyMapThemeDataAsset* T
 		FActorSpawnParameters SpawnParams;
 		SpawnParams.Owner = this;
 		SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		if (!World->IsGameWorld())
+		{
+			SpawnParams.ObjectFlags |= RF_Transient;
+		}
 		AActor* Spawned = World->SpawnActor<AActor>(ActorClass, WorldT, SpawnParams);
 		if (Spawned)
 		{
+			Spawned->Tags.AddUnique(ScrubbyMapGenOwnedTag);
 			if (bClassReplicates)
 			{
 				SpawnedServerActors.Add(Spawned);
@@ -1128,6 +1323,115 @@ void AScrubbyMapGenerator::SpawnRoomsAndDoors(const UScrubbyMapThemeDataAsset* T
 			const FTransform WorldT = FTransform(Prop.LocalTransform.GetRotation(), LayoutLocalToShiftedLocal(Prop.LocalTransform.GetLocation()), Prop.LocalTransform.GetScale3D())
 				* GetActorTransform();
 			SpawnClassWithReplicationGuard(PropActorClass, WorldT);
+		}
+	}
+}
+
+void AScrubbyMapGenerator::SpawnGeneratedLights(const UScrubbyMapThemeDataAsset* Theme)
+{
+	if (!Theme || !GetWorld())
+	{
+		return;
+	}
+
+	const FScrubbyMapLightingAndWindowConfig& LightCfg = Theme->LightingAndWindows;
+	const float CellSize = CurrentLayout.CellSizeCm;
+
+	// 1. Exterior Moonlight SpotLights shining inward through generated corridor windows
+	if (LightCfg.bSpawnMoonlightSpotLights)
+	{
+		for (const FScrubbyCorridorWindowPlacement& Win : CurrentLayout.CorridorWindows)
+		{
+			const FIntPoint Delta = FScrubbyMapGenAlgorithm::DirToDelta(Win.Side);
+			const FVector OutwardLocal(static_cast<double>(Delta.Y), static_cast<double>(Delta.X), 0.0);
+			const FVector CellCenterLocal = LayoutLocalToShiftedLocal(
+				FScrubbyMapGenAlgorithm::GridCellToLocalCenter(Win.Cell, CellSize, 0.0f));
+
+			const EObjectFlags CompFlags = !GetWorld()->IsGameWorld() ? RF_Transient : RF_NoFlags;
+			USpotLightComponent* MoonLight = NewObject<USpotLightComponent>(this, NAME_None, CompFlags);
+			if (!MoonLight)
+			{
+				continue;
+			}
+			MoonLight->ComponentTags.AddUnique(ScrubbyMapGenOwnedTag);
+			MoonLight->SetupAttachment(GeneratorRoot);
+			MoonLight->SetMobility(EComponentMobility::Movable);
+			MoonLight->SetRelativeLocation(CellCenterLocal + OutwardLocal * (CellSize * 1.09) + FVector(0.0, 0.0, 327.0));
+			MoonLight->SetRelativeRotation((-OutwardLocal + FVector(0.0, 0.0, -0.92)).Rotation());
+			MoonLight->SetIntensityUnits(ELightUnits::Candelas);
+			MoonLight->SetIntensity(LightCfg.MoonlightIntensityCandelas);
+			MoonLight->SetLightColor(LightCfg.MoonlightColor);
+			MoonLight->SetInnerConeAngle(21.0f);
+			MoonLight->SetOuterConeAngle(36.0f);
+			MoonLight->SetAttenuationRadius(620.0f);
+			MoonLight->SetSourceRadius(4.0f);
+			MoonLight->SetCastShadows(true);
+			MoonLight->MaxDrawDistance = 1850.0f;
+			MoonLight->MaxDistanceFadeRange = 450.0f;
+			MoonLight->RegisterComponent();
+			SpawnedGeneratedLights.Add(MoonLight);
+		}
+	}
+
+	// 2. Shadowless Interior PointLights inside random rooms and spaced corridors
+	if (LightCfg.bSpawnInteriorPointLights)
+	{
+		auto SpawnLampAtLocal = [this, &LightCfg](const FVector& LocalPos, float Intensity)
+		{
+			const EObjectFlags CompFlags = !GetWorld()->IsGameWorld() ? RF_Transient : RF_NoFlags;
+			UPointLightComponent* Lamp = NewObject<UPointLightComponent>(this, NAME_None, CompFlags);
+			if (!Lamp)
+			{
+				return;
+			}
+			Lamp->ComponentTags.AddUnique(ScrubbyMapGenOwnedTag);
+			Lamp->SetupAttachment(GeneratorRoot);
+			Lamp->SetMobility(EComponentMobility::Movable);
+			Lamp->SetRelativeLocation(LocalPos);
+			Lamp->SetLightColor(LightCfg.InteriorLightColor);
+			Lamp->SetIntensityUnits(ELightUnits::Candelas);
+			Lamp->SetIntensity(Intensity);
+			Lamp->SetAttenuationRadius(520.0f);
+			Lamp->SetCastShadows(false);
+			Lamp->RegisterComponent();
+			SpawnedGeneratedLights.Add(Lamp);
+		};
+
+		for (const FScrubbyPlacedRoom& Room : CurrentLayout.PlacedRooms)
+		{
+			if (Room.bIsFixedRoom || Room.bSkipGreyboxShell)
+			{
+				continue;
+			}
+			const FVector RoomLocal = GetActorTransform().InverseTransformPosition(Room.WorldTransform.GetLocation());
+			SpawnLampAtLocal(RoomLocal + FVector(0.0, 0.0, 290.0), LightCfg.RoomLightIntensityCandelas);
+		}
+
+		TArray<FIntPoint> LitCells;
+		const int32 MinDistSq = FMath::Square(FMath::Max(1, LightCfg.MinCorridorLightSpacingCells));
+		for (int32 Y = 0; Y < CurrentLayout.GridHeightCells; ++Y)
+		{
+			for (int32 X = 0; X < CurrentLayout.GridWidthCells; ++X)
+			{
+				const FIntPoint C(X, Y);
+				if (CurrentLayout.Cells[CurrentLayout.ToIndex(C)] != EScrubbyMapCellType::Corridor)
+				{
+					continue;
+				}
+				const bool bTooClose = LitCells.ContainsByPredicate([&C, MinDistSq](const FIntPoint& Other)
+				{
+					const int32 DX = C.X - Other.X;
+					const int32 DY = C.Y - Other.Y;
+					return (DX * DX + DY * DY) < MinDistSq;
+				});
+				if (!bTooClose)
+				{
+					LitCells.Add(C);
+					const FVector CellLocal = LayoutLocalToShiftedLocal(
+						FScrubbyMapGenAlgorithm::GridCellToLocalCenter(C, CellSize, 290.0f));
+					SpawnLampAtLocal(CellLocal, LightCfg.CorridorLightIntensityCandelas);
+				}
+			}
 		}
 	}
 }
@@ -1372,77 +1676,6 @@ void AScrubbyMapGenerator::SpawnGameplayActorsOnServer(const UScrubbyMapThemeDat
 	{
 		ProgressComp->RefreshTotalsFromWorld();
 	}
-
-	// 3. Queue Ghost Spawns (Activated after NavMesh rebuild & Bus door unlock)
-	PendingGhostSpawns.Reset();
-
-	auto FindMarkerTransform = [&AllMarkers](EScrubbyMapMarkerType Type, FTransform& OutTransform) -> bool
-	{
-		for (UScrubbyMapMarkerComponent* Marker : AllMarkers)
-		{
-			if (IsValid(Marker) && Marker->MarkerType == Type)
-			{
-				OutTransform = Marker->GetComponentTransform();
-				return true;
-			}
-		}
-		return false;
-	};
-
-	// G1 Puppet -> ALWAYS starts in Puppet Storage (bIsPuppetSpawnRoom)
-	if (UClass* PuppetClass = Theme->PuppetGhostClass.Get())
-	{
-		FTransform PuppetT = FTransform::Identity;
-		bool bFoundPuppetSpot = FindMarkerTransform(EScrubbyMapMarkerType::GhostSpawn_Puppet, PuppetT);
-		if (!bFoundPuppetSpot)
-		{
-			FScrubbyPlacedRoom PuppetRoom;
-			if (GetPuppetSpawnRoom(PuppetRoom))
-			{
-				PuppetT = PuppetRoom.WorldTransform;
-				PuppetT.AddToTranslation(FVector(0.0, 0.0, 90.0));
-				bFoundPuppetSpot = true;
-			}
-		}
-		if (bFoundPuppetSpot)
-		{
-			PendingGhostSpawns.Add({ PuppetClass, PuppetT });
-		}
-	}
-
-	// Pick random non-start rooms for Kuman and Nobleman if markers aren't placed
-	TArray<const FScrubbyPlacedRoom*> NonStartRooms;
-	for (const FScrubbyPlacedRoom& Room : CurrentLayout.PlacedRooms)
-	{
-		if (!Room.bIsStartRoom)
-		{
-			NonStartRooms.Add(&Room);
-		}
-	}
-
-	if (UClass* KumanClass = Theme->KumanGhostClass.Get())
-	{
-		FTransform KumanT = FTransform::Identity;
-		if (!FindMarkerTransform(EScrubbyMapMarkerType::GhostSpawn_Kuman, KumanT) && NonStartRooms.Num() > 0)
-		{
-			const FScrubbyPlacedRoom* Picked = NonStartRooms[Stream.RandRange(0, NonStartRooms.Num() - 1)];
-			KumanT = Picked->WorldTransform;
-			KumanT.AddToTranslation(FVector(0.0, 0.0, 90.0));
-		}
-		PendingGhostSpawns.Add({ KumanClass, KumanT });
-	}
-
-	if (UClass* NobleClass = Theme->NoblemanGhostClass.Get())
-	{
-		FTransform NobleT = FTransform::Identity;
-		if (!FindMarkerTransform(EScrubbyMapMarkerType::GhostSpawn_Nobleman, NobleT) && NonStartRooms.Num() > 0)
-		{
-			const FScrubbyPlacedRoom* Picked = NonStartRooms[Stream.RandRange(0, NonStartRooms.Num() - 1)];
-			NobleT = Picked->WorldTransform;
-			NobleT.AddToTranslation(FVector(0.0, 0.0, 90.0));
-		}
-		PendingGhostSpawns.Add({ NobleClass, NobleT });
-	}
 }
 
 void AScrubbyMapGenerator::ServerActivateGeneratedGhosts()
@@ -1460,23 +1693,16 @@ void AScrubbyMapGenerator::ServerActivateGeneratedGhosts()
 
 	bGhostsActivated = true;
 
-	for (const FPendingGhostSpawn& Entry : PendingGhostSpawns)
+	const UScrubbyMapThemeDataAsset* Theme = ActiveLoadedTheme ? ActiveLoadedTheme.Get() : ResolveFallbackTransientTheme();
+	if (Theme && GhostSpawnDirector)
 	{
-		if (!Entry.GhostClass)
-		{
-			continue;
-		}
-
-		FActorSpawnParameters Params;
-		Params.Owner = this;
-		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButAlwaysSpawn;
-		if (AActor* Ghost = World->SpawnActor<AActor>(Entry.GhostClass, Entry.WorldTransform, Params))
-		{
-			SpawnedServerActors.Add(Ghost);
-		}
+		GhostSpawnDirector->StartDirector(
+			Theme,
+			CurrentLayout,
+			GetActorTransform(),
+			ReplicatedMapState.Difficulty,
+			ReplicatedMapState.ResolvedSeed);
 	}
-
-	PendingGhostSpawns.Reset();
 }
 
 void AScrubbyMapGenerator::TriggerNavMeshRebuild()
@@ -1611,6 +1837,10 @@ void AScrubbyMapGenerator::EditorGeneratePreview()
 {
 #if WITH_EDITOR
 	const UScrubbyMapThemeDataAsset* EffectiveTheme = DefaultTheme ? DefaultTheme.Get() : ResolveFallbackTransientTheme();
+	if (EffectiveTheme)
+	{
+		EffectiveTheme->LoadRoomPrefabClassesSynchronous();
+	}
 	const FScrubbyMapGenSolverParams Params = FScrubbyMapGenSolverParams::FromTheme(EffectiveTheme, EScrubbyMissionDifficulty::Normal);
 
 	const int32 ReqSeed = (PreviewSeed != 0) ? PreviewSeed : 2026;
@@ -1652,6 +1882,10 @@ void AScrubbyMapGenerator::EditorValidateSeedBatch()
 {
 #if WITH_EDITOR
 	const UScrubbyMapThemeDataAsset* EffectiveTheme = DefaultTheme ? DefaultTheme.Get() : ResolveFallbackTransientTheme();
+	if (EffectiveTheme)
+	{
+		EffectiveTheme->LoadRoomPrefabClassesSynchronous();
+	}
 	const FScrubbyMapGenSolverParams Params = FScrubbyMapGenSolverParams::FromTheme(EffectiveTheme, EScrubbyMissionDifficulty::Normal);
 
 	const int32 StartSeed = (PreviewSeed != 0) ? PreviewSeed : 2026;

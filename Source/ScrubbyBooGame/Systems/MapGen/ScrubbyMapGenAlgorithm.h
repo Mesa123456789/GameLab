@@ -13,15 +13,16 @@ class UScrubbyMapThemeDataAsset;
  */
 struct SCRUBBYBOOGAME_API FScrubbyMapGenSolverParams
 {
-	int32 GridWidthCells = 22;
-	int32 GridHeightCells = 14;
+	int32 GridWidthCells = 38;
+	int32 GridHeightCells = 26;
 	float CellSizeCm = 200.0f;
 
-	int32 MinRoomSpacingCells = 1;
-	int32 MinFixedRoomSpacingCells = 2;
+	int32 MinRoomSpacingCells = 3;
+	int32 MinFixedRoomSpacingCells = 4;
 	int32 OuterRoomPlacementMarginCells = 1;
 
 	bool bForceHubLoopEdge = true;
+	bool bCarveHubBackstageCircuit = true;
 	float ExtraLoopEdgeChance = 0.125f;
 	float EmptyCellCarveCost = 3.0f;
 	float ExistingCorridorCost = 1.0f;
@@ -29,6 +30,9 @@ struct SCRUBBYBOOGAME_API FScrubbyMapGenSolverParams
 	float CorridorClump2x2Penalty = 2.5f;
 	int32 MaxRoomPlacementAttempts = 200;
 	int32 MaxSeedRetries = 64;
+
+	bool bGenerateCorridorWindows = true;
+	int32 MinWindowSpacingCells = 3;
 
 	float MinClearWalkwayWidthCm = 120.0f;
 	float CorridorPropChanceMultiplier = 1.0f;

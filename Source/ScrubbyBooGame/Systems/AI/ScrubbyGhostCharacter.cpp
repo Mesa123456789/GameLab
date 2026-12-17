@@ -18,6 +18,8 @@
 #include "Systems/Cleaning/ScrubbyCleaningToolComponent.h"
 #include "Systems/Player/ScrubbyDurabilityComponent.h"
 
+FOnScrubbyGlobalGhostNoiseReported AScrubbyGhostCharacter::OnGlobalGhostNoiseReported;
+
 AScrubbyGhostCharacter::AScrubbyGhostCharacter()
 {
 	PrimaryActorTick.bCanEverTick = false;
@@ -837,11 +839,37 @@ void AScrubbyGhostCharacter::ReportGhostNoise(UObject* WorldContextObject, FVect
 		return;
 	}
 
+	const float ClampedLoudness = FMath::Clamp(Loudness, 0.0f, 10.0f);
 	UAISense_Hearing::ReportNoiseEvent(
 		World,
 		NoiseLocation,
-		FMath::Clamp(Loudness, 0.0f, 10.0f),
+		ClampedLoudness,
 		NoiseInstigator,
 		MaxRange,
 		NAME_None);
+
+	OnGlobalGhostNoiseReported.Broadcast(World, NoiseLocation, ClampedLoudness, NoiseInstigator);
+}
+
+void AScrubbyGhostCharacter::SetDirectorDormantIdle(bool bInDormant)
+{
+	if (!HasAuthority())
+	{
+		return;
+	}
+
+	bIsDirectorDormantIdle = bInDormant;
+	if (bInDormant)
+	{
+		SetCurrentTarget(nullptr);
+		SetGhostState(EScrubbyGhostState::Idle);
+		if (AController* C = GetController())
+		{
+			C->StopMovement();
+		}
+	}
+	else if (CurrentGhostState == EScrubbyGhostState::Idle)
+	{
+		SetGhostState(EScrubbyGhostState::Roaming);
+	}
 }

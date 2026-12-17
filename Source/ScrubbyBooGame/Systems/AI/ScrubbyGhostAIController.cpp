@@ -435,7 +435,7 @@ void AScrubbyGhostAIController::ConfigurePerceptionFromGhost(const AScrubbyGhost
 void AScrubbyGhostAIController::HandleTargetPerceptionUpdated(AActor* Actor, FAIStimulus Stimulus)
 {
 	AScrubbyGhostCharacter* Ghost = GetGhostCharacter();
-	if (!Ghost || Ghost->GetCurrentGhostState() == EScrubbyGhostState::Disabled || Actor == Ghost)
+	if (!Ghost || Ghost->GetCurrentGhostState() == EScrubbyGhostState::Disabled || Ghost->IsDirectorDormantIdle() || Actor == Ghost)
 	{
 		return;
 	}
@@ -590,7 +590,7 @@ void AScrubbyGhostAIController::TickDefaultStateMachine()
 	const float DeltaSeconds = static_cast<float>(FMath::Max(0.0, Now - LastLogicTickTime));
 	LastLogicTickTime = Now;
 
-	if (Ghost->ShouldFreezeCurrentState())
+	if (Ghost->ShouldFreezeCurrentState() || Ghost->IsDirectorDormantIdle())
 	{
 		StopMovement();
 		ClearFocus(EAIFocusPriority::Gameplay);

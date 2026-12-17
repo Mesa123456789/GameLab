@@ -276,6 +276,15 @@ void UScrubbyNoblemanBehaviorComponent::TickNoblemanServer()
 		return;
 	}
 
+	if (Ghost->IsDirectorDormantIdle())
+	{
+		if (AI)
+		{
+			AI->StopMovement();
+		}
+		return;
+	}
+
 	switch (NoblemanPhase)
 	{
 	case EScrubbyNoblemanPhase::Patrolling:

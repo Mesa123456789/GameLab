@@ -19,6 +19,7 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnScrubbyGhostJumpScare, AActor*, T
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnScrubbyGhostAttackHit, AActor*, TargetPlayer, float, DamageApplied);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnScrubbyGhostFreezeChanged, bool, bIsFrozen);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FOnScrubbyGhostBonkImpact, FVector, ImpactLocation, float, SwingSpeed, EScrubbyGhostBonkResult, BonkResult);
+DECLARE_MULTICAST_DELEGATE_FourParams(FOnScrubbyGlobalGhostNoiseReported, UWorld*, FVector, float, AActor*);
 
 /**
  * Server-authoritative base ghost character for ScrubbyBoo co-op horror.
@@ -57,6 +58,9 @@ public:
 	/** Fires on both server and clients when struck by a swung tool, including distinct Stunned / KnockedBack / PoiseBlocked outcome. */
 	UPROPERTY(BlueprintAssignable, Category = "ScrubbyBoo|AI")
 	FOnScrubbyGhostBonkImpact OnGhostBonkImpact;
+
+	/** Native server-side multicast broadcast whenever any noise event is reported via ReportGhostNoise. */
+	static FOnScrubbyGlobalGhostNoiseReported OnGlobalGhostNoiseReported;
 
 	// --- Server State & Combat API ---
 
@@ -171,6 +175,14 @@ public:
 	/** Server-authoritative helper for footsteps, dropped items, or mic voice to emit a noise heard by ghosts. */
 	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "ScrubbyBoo|AI", meta = (WorldContext = "WorldContextObject"))
 	static void ReportGhostNoise(UObject* WorldContextObject, FVector NoiseLocation, float Loudness = 1.0f, AActor* NoiseInstigator = nullptr, float MaxRange = 0.0f);
+
+	/** Server-only toggle putting this ghost into visible dormant Idle Grace (pauses AI locomotion & perception until woken). */
+	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "ScrubbyBoo|AI")
+	void SetDirectorDormantIdle(bool bInDormant);
+
+	/** Returns true while this ghost is paused in the Ghost Director's Idle Grace state. */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|AI")
+	bool IsDirectorDormantIdle() const { return bIsDirectorDormantIdle; }
 
 	/** Returns optional designer-assigned patrol waypoints placed in the level. */
 	const TArray<TObjectPtr<AActor>>& GetPatrolPoints() const { return PatrolPoints; }
@@ -394,6 +406,7 @@ private:
 	EScrubbyGhostState CachedPreviousState = EScrubbyGhostState::Idle;
 	bool bCachedGazeFreezeApplied = false;
 	bool bIsFrozenByGaze = false;
+	bool bIsDirectorDormantIdle = false;
 
 	double AttackCooldownEndTime = 0.0;
 	double StunEndTime = 0.0;

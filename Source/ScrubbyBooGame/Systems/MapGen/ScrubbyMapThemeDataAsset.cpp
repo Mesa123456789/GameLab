@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "Systems/MapGen/ScrubbyMapThemeDataAsset.h"
+#include "Systems/MapGen/ScrubbyRoomPrefabBase.h"
 
 UScrubbyMapThemeDataAsset::UScrubbyMapThemeDataAsset()
 {
@@ -30,9 +31,9 @@ void UScrubbyMapThemeDataAsset::FillAbandonedTheatreDefaults(UScrubbyMapThemeDat
 	TargetTheme->ThemeId = TEXT("AbandonedTheatre");
 	TargetTheme->ThemeDisplayName = NSLOCTEXT("ScrubbyMapGen", "TheatreName", "Abandoned Theatre");
 
-	// GDD Section 13: 44 x 28 m area at 2 m (200 cm) per grid cell.
-	TargetTheme->GridWidthCells = 22;
-	TargetTheme->GridHeightCells = 14;
+	// Spacious 76 x 52 m area (38 x 26 cells at 200 cm) matching Stage_1 proportions
+	TargetTheme->GridWidthCells = 38;
+	TargetTheme->GridHeightCells = 26;
 	TargetTheme->CellSizeCm = 200.0f;
 	TargetTheme->WallHeightCm = 360.0f;
 	TargetTheme->WallThicknessCm = 25.0f;
@@ -41,10 +42,11 @@ void UScrubbyMapThemeDataAsset::FillAbandonedTheatreDefaults(UScrubbyMapThemeDat
 	TargetTheme->DoorOpeningWidthCm = 140.0f;
 	TargetTheme->DoorOpeningHeightCm = 240.0f;
 
-	TargetTheme->MinRoomSpacingCells = 1;
-	TargetTheme->MinFixedRoomSpacingCells = 2;
+	TargetTheme->MinRoomSpacingCells = 3;
+	TargetTheme->MinFixedRoomSpacingCells = 4;
 	TargetTheme->OuterRoomPlacementMarginCells = 1;
 	TargetTheme->bForceHubLoopEdge = true;
+	TargetTheme->bCarveHubBackstageCircuit = true;
 	TargetTheme->ExtraLoopEdgeChance = 0.125f;
 	TargetTheme->EmptyCellCarveCost = 3.0f;
 	TargetTheme->ExistingCorridorCost = 1.0f;
@@ -76,66 +78,67 @@ void UScrubbyMapThemeDataAsset::FillAbandonedTheatreDefaults(UScrubbyMapThemeDat
 		return Spec;
 	};
 
-	// 01 · Foyer / Ticket Counter (28 x 4 m -> 14 x 2 cells, centered at X=4..17, Y=0..1)
+	// 01 · Foyer / Ticket Counter (36 x 8 m -> 18 x 4 cells, centered at X=10..27, Y=0..3)
 	{
 		FScrubbyMapRoomDefinition Foyer;
 		Foyer.RoomId = TEXT("Foyer");
 		Foyer.RoomCode = TEXT("01");
 		Foyer.DisplayName = NSLOCTEXT("ScrubbyMapGen", "Room_Foyer", "THEATER LOBBY");
 		Foyer.RoleTags = { TEXT("Room.Start"), TEXT("Room.Fixed") };
-		Foyer.SizeCells = FIntPoint(14, 2);
+		Foyer.SizeCells = FIntPoint(18, 4);
 		Foyer.bIsFixedRoom = true;
-		Foyer.FixedGridOrigin = FIntPoint(4, 0);
+		Foyer.FixedGridOrigin = FIntPoint(10, 0);
 		Foyer.ElevationCm = 0.0f;
 		Foyer.bIsStartRoom = true;
 		Foyer.bAllow90DegreeRotation = false;
-		Foyer.DoorSlots.Add(MakeSlot(EScrubbyCardinalDir::South, 6, false, false, true)); // Main Entrance (Bus/Van anchor)
-		Foyer.DoorSlots.Add(MakeSlot(EScrubbyCardinalDir::North, 6, false, true, false)); // Double doors -> Auditorium
-		Foyer.DoorSlots.Add(MakeSlot(EScrubbyCardinalDir::North, 7, false, true, false));
-		Foyer.DoorSlots.Add(MakeSlot(EScrubbyCardinalDir::West, 1, false, false, false));
-		Foyer.DoorSlots.Add(MakeSlot(EScrubbyCardinalDir::East, 1, false, false, false));
-		Foyer.DoorSlots.Add(MakeSlot(EScrubbyCardinalDir::North, 1, false, false, false));
-		Foyer.DoorSlots.Add(MakeSlot(EScrubbyCardinalDir::North, 12, false, false, false));
+		Foyer.DoorSlots.Add(MakeSlot(EScrubbyCardinalDir::South, 8, false, false, true)); // Main Entrance (Bus/Van anchor)
+		Foyer.DoorSlots.Add(MakeSlot(EScrubbyCardinalDir::North, 8, false, true, false)); // Double doors -> Auditorium
+		Foyer.DoorSlots.Add(MakeSlot(EScrubbyCardinalDir::North, 9, false, true, false));
+		Foyer.DoorSlots.Add(MakeSlot(EScrubbyCardinalDir::North, 3, false, false, false)); // X=13 corridor exit
+		Foyer.DoorSlots.Add(MakeSlot(EScrubbyCardinalDir::North, 14, false, false, false)); // X=24 corridor exit
+		Foyer.DoorSlots.Add(MakeSlot(EScrubbyCardinalDir::West, 2, false, false, false));
+		Foyer.DoorSlots.Add(MakeSlot(EScrubbyCardinalDir::East, 2, false, false, false));
 		TargetTheme->FixedRooms.Add(Foyer);
 	}
 
-	// 02 · Auditorium / 60 Seats (14 x 12 m -> 7 x 6 cells, centered at X=7..13, Y=2..7)
+	// 02 · Auditorium / 60 Seats (20 x 18 m -> 10 x 9 cells, centered at X=14..23, Y=4..12)
 	{
 		FScrubbyMapRoomDefinition Auditorium;
 		Auditorium.RoomId = TEXT("Auditorium");
 		Auditorium.RoomCode = TEXT("02");
 		Auditorium.DisplayName = NSLOCTEXT("ScrubbyMapGen", "Room_Auditorium", "AUDITORIUM");
 		Auditorium.RoleTags = { TEXT("Room.Hub"), TEXT("Room.Fixed") };
-		Auditorium.SizeCells = FIntPoint(7, 6);
+		Auditorium.SizeCells = FIntPoint(10, 9);
 		Auditorium.bIsFixedRoom = true;
-		Auditorium.FixedGridOrigin = FIntPoint(7, 2);
+		Auditorium.FixedGridOrigin = FIntPoint(14, 4);
 		Auditorium.ElevationCm = 0.0f;
 		Auditorium.bIsHubRoom = true;
 		Auditorium.bAllow90DegreeRotation = false;
-		Auditorium.DoorSlots.Add(MakeSlot(EScrubbyCardinalDir::South, 3, false, true, false)); // Double doors <- Foyer
-		Auditorium.DoorSlots.Add(MakeSlot(EScrubbyCardinalDir::South, 4, false, true, false));
+		Auditorium.DoorSlots.Add(MakeSlot(EScrubbyCardinalDir::South, 4, false, true, false)); // Double doors <- Foyer
+		Auditorium.DoorSlots.Add(MakeSlot(EScrubbyCardinalDir::South, 5, false, true, false));
 		Auditorium.DoorSlots.Add(MakeSlot(EScrubbyCardinalDir::North, -1, true, true, false)); // Open front to Stage
-		Auditorium.DoorSlots.Add(MakeSlot(EScrubbyCardinalDir::West, -1, true, false, false)); // Side aisle corridors
-		Auditorium.DoorSlots.Add(MakeSlot(EScrubbyCardinalDir::East, -1, true, false, false));
+		Auditorium.DoorSlots.Add(MakeSlot(EScrubbyCardinalDir::West, 4, false, false, false)); // Side aisle doors (Y=8)
+		Auditorium.DoorSlots.Add(MakeSlot(EScrubbyCardinalDir::East, 4, false, false, false));
 		TargetTheme->FixedRooms.Add(Auditorium);
 	}
 
-	// 03 · Stage (14 x 6 m -> 7 x 3 cells, elevated +0.60 m, X=7..13, Y=8..10)
+	// 03 · Stage (20 x 8 m -> 10 x 4 cells, elevated +0.60 m, X=14..23, Y=13..16)
 	{
 		FScrubbyMapRoomDefinition Stage;
 		Stage.RoomId = TEXT("Stage");
 		Stage.RoomCode = TEXT("03");
 		Stage.DisplayName = NSLOCTEXT("ScrubbyMapGen", "Room_Stage", "STAGE");
 		Stage.RoleTags = { TEXT("Room.Stage"), TEXT("Room.Fixed") };
-		Stage.SizeCells = FIntPoint(7, 3);
+		Stage.SizeCells = FIntPoint(10, 4);
 		Stage.bIsFixedRoom = true;
-		Stage.FixedGridOrigin = FIntPoint(7, 8);
+		Stage.FixedGridOrigin = FIntPoint(14, 13);
 		Stage.ElevationCm = 60.0f;
 		Stage.bAllow90DegreeRotation = false;
 		Stage.DoorSlots.Add(MakeSlot(EScrubbyCardinalDir::South, -1, true, true, false)); // Faces Auditorium
-		Stage.DoorSlots.Add(MakeSlot(EScrubbyCardinalDir::North, -1, true, false, false)); // Backstage corridor doors
-		Stage.DoorSlots.Add(MakeSlot(EScrubbyCardinalDir::West, 1, false, false, false));
-		Stage.DoorSlots.Add(MakeSlot(EScrubbyCardinalDir::East, 1, false, false, false));
+		Stage.DoorSlots.Add(MakeSlot(EScrubbyCardinalDir::North, 2, false, false, false)); // Backstage X=16
+		Stage.DoorSlots.Add(MakeSlot(EScrubbyCardinalDir::North, 7, false, false, false)); // Backstage X=21
+		Stage.DoorSlots.Add(MakeSlot(EScrubbyCardinalDir::West, 2, false, false, false));
+		Stage.DoorSlots.Add(MakeSlot(EScrubbyCardinalDir::East, 2, false, false, false));
 		TargetTheme->FixedRooms.Add(Stage);
 	}
 
@@ -215,6 +218,13 @@ void UScrubbyMapThemeDataAsset::FillAbandonedTheatreDefaults(UScrubbyMapThemeDat
 		TargetTheme->RequiredRandomRooms.Add(SoundControl);
 	}
 
+	// Default Theater materials from Content/ScrubbyBoo/Theater/Materials (gracefully ignored if missing)
+	TargetTheme->FloorMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/ScrubbyBoo/Theater/Materials/MI_Theater_383430.MI_Theater_383430")));
+	TargetTheme->WallMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/ScrubbyBoo/Theater/Materials/MI_Theater_5c574f.MI_Theater_5c574f")));
+	TargetTheme->CeilingMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/ScrubbyBoo/Theater/Materials/MI_Theater_09090b.MI_Theater_09090b")));
+	TargetTheme->StageFloorMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/ScrubbyBoo/Theater/Materials/MI_Theater_85420e.MI_Theater_85420e")));
+	TargetTheme->LightingAndWindows.WindowGlassMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/ScrubbyBoo/Theater/Materials/M_TheaterWindow.M_TheaterWindow")));
+
 	// Default Difficulty Modifiers
 	TargetTheme->DifficultyModifiers.Reset();
 	{
@@ -232,6 +242,34 @@ void UScrubbyMapThemeDataAsset::FillAbandonedTheatreDefaults(UScrubbyMapThemeDat
 		HardMod.BreakableCountMultiplier = 1.35f;
 		HardMod.CorridorPropChanceMultiplier = 1.15f;
 		TargetTheme->DifficultyModifiers.Add(EScrubbyMissionDifficulty::Hard, HardMod);
+	}
+
+	// Default R.E.P.O.-style Ghost Director Rosters (Easy / Normal / Hard)
+	TargetTheme->GhostDirectorConfig.DifficultyRosters.Reset();
+	{
+		FScrubbyGhostDifficultyRoster EasyRoster;
+		EasyRoster.Tier1Count = 1;
+		EasyRoster.Tier2Count = 0;
+		EasyRoster.Tier3Count = 1;
+		EasyRoster.IdleGraceMinSeconds = 60.0f;
+		EasyRoster.IdleGraceMaxSeconds = 90.0f;
+		TargetTheme->GhostDirectorConfig.DifficultyRosters.Add(EScrubbyMissionDifficulty::Easy, EasyRoster);
+
+		FScrubbyGhostDifficultyRoster NormalRoster;
+		NormalRoster.Tier1Count = 1;
+		NormalRoster.Tier2Count = 1;
+		NormalRoster.Tier3Count = 1;
+		NormalRoster.IdleGraceMinSeconds = 30.0f;
+		NormalRoster.IdleGraceMaxSeconds = 45.0f;
+		TargetTheme->GhostDirectorConfig.DifficultyRosters.Add(EScrubbyMissionDifficulty::Normal, NormalRoster);
+
+		FScrubbyGhostDifficultyRoster HardRoster;
+		HardRoster.Tier1Count = 2;
+		HardRoster.Tier2Count = 2;
+		HardRoster.Tier3Count = 2;
+		HardRoster.IdleGraceMinSeconds = 0.0f;
+		HardRoster.IdleGraceMaxSeconds = 0.0f;
+		TargetTheme->GhostDirectorConfig.DifficultyRosters.Add(EScrubbyMissionDifficulty::Hard, HardRoster);
 	}
 }
 
@@ -260,6 +298,19 @@ void UScrubbyMapThemeDataAsset::GatherSoftAssetPathsForAsyncLoad(TArray<FSoftObj
 	GatherRoomPaths(RequiredRandomRooms);
 	GatherRoomPaths(OptionalRoomPool);
 
+	for (const FScrubbyFixedRoomPrefabEntry& Entry : FixedRoomPrefabs)
+	{
+		AddPathIfValid(Entry.RoomPrefabClass.ToSoftObjectPath());
+	}
+	for (const TSoftClassPtr<AScrubbyRoomPrefabBase>& PrefabPtr : RequiredRoomPrefabs)
+	{
+		AddPathIfValid(PrefabPtr.ToSoftObjectPath());
+	}
+	for (const TSoftClassPtr<AScrubbyRoomPrefabBase>& PrefabPtr : OptionalRoomPrefabPool)
+	{
+		AddPathIfValid(PrefabPtr.ToSoftObjectPath());
+	}
+
 	for (const FScrubbyCorridorPropRule& Rule : CorridorPropRules)
 	{
 		AddPathIfValid(Rule.PropMesh.ToSoftObjectPath());
@@ -267,6 +318,7 @@ void UScrubbyMapThemeDataAsset::GatherSoftAssetPathsForAsyncLoad(TArray<FSoftObj
 	}
 
 	AddPathIfValid(Atmosphere.BackgroundAmbienceSound.ToSoftObjectPath());
+	AddPathIfValid(LightingAndWindows.WindowGlassMaterial.ToSoftObjectPath());
 	AddPathIfValid(FloorMesh.ToSoftObjectPath());
 	AddPathIfValid(CeilingMesh.ToSoftObjectPath());
 	AddPathIfValid(WallMesh.ToSoftObjectPath());
@@ -279,9 +331,14 @@ void UScrubbyMapThemeDataAsset::GatherSoftAssetPathsForAsyncLoad(TArray<FSoftObj
 	AddPathIfValid(DoorActorClass.ToSoftObjectPath());
 	AddPathIfValid(MainEntranceDoorActorClass.ToSoftObjectPath());
 
-	AddPathIfValid(PuppetGhostClass.ToSoftObjectPath());
-	AddPathIfValid(KumanGhostClass.ToSoftObjectPath());
-	AddPathIfValid(NoblemanGhostClass.ToSoftObjectPath());
+	for (const FScrubbyGhostPoolEntry& PoolEntry : GhostDirectorConfig.TierGhostPool)
+	{
+		AddPathIfValid(PoolEntry.GhostClass.ToSoftObjectPath());
+	}
+	for (const FScrubbyGhostSwarmPack& SwarmPack : GhostDirectorConfig.Tier3SwarmPacks)
+	{
+		AddPathIfValid(SwarmPack.SwarmMemberClass.ToSoftObjectPath());
+	}
 
 	for (const TSoftClassPtr<AActor>& ClassPtr : StainClasses)
 	{
@@ -299,4 +356,44 @@ void UScrubbyMapThemeDataAsset::GatherSoftAssetPathsForAsyncLoad(TArray<FSoftObj
 	{
 		AddPathIfValid(ClassPtr.ToSoftObjectPath());
 	}
+}
+
+void UScrubbyMapThemeDataAsset::LoadRoomPrefabClassesSynchronous() const
+{
+	for (const FScrubbyFixedRoomPrefabEntry& Entry : FixedRoomPrefabs)
+	{
+		if (!Entry.RoomPrefabClass.IsNull())
+		{
+			Entry.RoomPrefabClass.LoadSynchronous();
+		}
+	}
+	for (const TSoftClassPtr<AScrubbyRoomPrefabBase>& PrefabPtr : RequiredRoomPrefabs)
+	{
+		if (!PrefabPtr.IsNull())
+		{
+			PrefabPtr.LoadSynchronous();
+		}
+	}
+	for (const TSoftClassPtr<AScrubbyRoomPrefabBase>& PrefabPtr : OptionalRoomPrefabPool)
+	{
+		if (!PrefabPtr.IsNull())
+		{
+			PrefabPtr.LoadSynchronous();
+		}
+	}
+
+	auto LoadFallbackList = [](const TArray<FScrubbyMapRoomDefinition>& Rooms)
+	{
+		for (const FScrubbyMapRoomDefinition& Room : Rooms)
+		{
+			if (!Room.RoomPrefabClass.IsNull())
+			{
+				Room.RoomPrefabClass.LoadSynchronous();
+			}
+		}
+	};
+
+	LoadFallbackList(FixedRooms);
+	LoadFallbackList(RequiredRandomRooms);
+	LoadFallbackList(OptionalRoomPool);
 }

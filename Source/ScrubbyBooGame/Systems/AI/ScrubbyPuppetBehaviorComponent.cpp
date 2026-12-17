@@ -243,6 +243,15 @@ void UScrubbyPuppetBehaviorComponent::TickPuppetServer()
 		return;
 	}
 
+	if (Ghost->IsDirectorDormantIdle())
+	{
+		if (AI)
+		{
+			AI->StopMovement();
+		}
+		return;
+	}
+
 	const double Now = World->GetTimeSeconds();
 	const UGazeDetectionComponent* GazeComp = Ghost->FindComponentByClass<UGazeDetectionComponent>();
 	const bool bWatched = GazeComp ? GazeComp->IsBeingWatched() : false;
