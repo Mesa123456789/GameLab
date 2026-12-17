@@ -8,6 +8,16 @@
 
 - งานพัฒนาใช้ [Implementation Only](../../AGENTS.md#workflow--implementation-only) เมษาเป็นผู้ทดสอบ gameplay ตามเกณฑ์ที่อนุมัติ รายการใน backlog ระบุเกณฑ์ของแต่ละ task
 
+## Input Mapping · ปุ่มควบคุมชุดใหม่ · 17 ธันวาคม 2026
+
+**IMPLEMENTED - PENDING MANUAL TEST** · Claude Code · `PlayerSystem` ฐาน merge `5abd6d0` (origin/main 96aa369 + 3500888) · Blueprint และ Enhanced Input เท่านั้น ไม่แตะ C++
+
+- `IMC_Gameplay`: F→`IA_GrabRight` (mapping `GrabObject`), Q→`IA_DropAll` (`DropHeldObject`), LMB→`IA_UseTool` (`UseToolHold`), V→`IA_ToggleMute` (`ToggleMicrophone`), RMB→`IA_Zoom` ใหม่ (`CameraZoom`), R→`IA_VoiceCast` (ชื่อแสดง Activate Skill) · ลบ LMB→`IA_GrabLeft`, V→`IA_PushToTalk`, G, M
+- `IMC_Spirit`: V→`IA_ToggleMute` (`ToggleMicrophone`), ลบ V→`IA_PushToTalk`
+- ตั้งชื่อ mapping ใหม่ให้ปุ่มที่เปลี่ยน เพื่อไม่ให้ค่าที่ผู้เล่นบันทึกไว้แบบเก่า (เช่น UseTool=F) กลับมาทับ · `Interact` และ `VoiceCast` ใช้ชื่อเดิม
+- `BP_PlayerFoundation`: `On Grab Right Changed` กด F → มือขวาก่อน ถ้ามือขวาถือแล้วใช้มือซ้าย (`bGrabReachLeft`) ปล่อย F → รอ `GrabReachGraceTime` (0.4 วิ) ถ้ามือยังว่างจึงหดมือ · `On Drop All Pressed` ใหม่ ปล่อยทั้งสองมือ · `IA_Zoom` + `ZoomStep` (timer 0.016 วิ เฉพาะตอนซูม) ปรับ FOV ให้ภาพใหญ่ขึ้น `ZoomMultiplier` (1.5) ด้วย `ZoomInterpSpeed` (12) · คีย์ debug V → F8 (node เดิมไม่ได้ต่อ logic)
+- ข้อจำกัด: ปุ่ม Push to Talk ไม่มีปุ่ม (ค่าเริ่มต้นเป็น Open Mic) · R ใน `BP_LobbyPlayerController` ยังเป็น Ready ในล็อบบี้ · eye spring/mouth morph ของ MainCha2 ใส่กับ `MainCha__2_` ไม่ได้เพราะไม่มีกระดูกตาและ morph ปาก (สำรอง BP เดิมไว้ที่ `C:\Users\masap\GameLab-Backups\PlayerSystem-3500888`)
+
 ## MainCha2 · คืน Physical Animation แบบ floppy เดิม · 1 ธันวาคม 2026
 
 **IMPLEMENTED - PENDING MANUAL TEST** · ผู้เล่นเดียว · Claude Code รับช่วงจาก Codex · `PlayerSystem` ฐาน `f2eaf8c` (มีงาน Codex ที่ยังไม่ commit) · Unreal MCP พอร์ต 3000

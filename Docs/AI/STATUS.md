@@ -2,6 +2,7 @@
 
 อัปเดต 1 ธันวาคม 2026 · คืน Physical Animation แบบ floppy และ locomotion ของ MainCha2 บน `PlayerSystem` · **IMPLEMENTED - PENDING MANUAL TEST**
 อัปเดต 14 ธันวาคม 2026 · ปรับภาพลักษณ์ UI บน `UI` · **IMPLEMENTED - PENDING MANUAL TEST**
+อัปเดต 17 ธันวาคม 2026 · ปรับปุ่มควบคุม (F จับ, Q ปล่อย, LMB ใช้อุปกรณ์, RMB ซูม, V ไมค์, R สกิล, F8 กล้อง debug) บน `PlayerSystem` หลัง merge `origin/main` (5abd6d0) · **IMPLEMENTED - PENDING MANUAL TEST**
 
 | ผู้รับผิดชอบ | งาน | สถานะ |
 | --- | --- | --- |
