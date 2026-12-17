@@ -58,6 +58,14 @@ public:
 	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "ScrubbyBoo|Revival")
 	bool ServerStartRevival(APawn* ReviverPawn);
 
+	/** Server-only attempt to begin a voice-chant Revival Ritual (requires holding a talisman, floored body, and no interrupting ghost). */
+	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "ScrubbyBoo|Revival")
+	bool ServerBeginVoiceRevival(APawn* ReviverPawn);
+
+	/** Server-only completion of a voice-chant Revival Ritual after the chant resolves cleanly. */
+	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "ScrubbyBoo|Revival")
+	bool ServerCompleteVoiceRevival(APawn* ReviverPawn);
+
 	/** Server-only stop channeling without penalty (e.g., reviver released input). */
 	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "ScrubbyBoo|Revival")
 	void ServerStopRevival(APawn* ReviverPawn);
@@ -89,6 +97,14 @@ public:
 	/** Returns true while a teammate is carrying this downed body. */
 	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|Revival")
 	bool IsCarried() const { return bIsCarried; }
+
+	/** Returns maximum distance (cm) allowed between reviver and this body during revival. */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|Revival")
+	float GetMaxReviveDistanceCm() const { return MaxReviveDistanceCm; }
+
+	/** Returns true if an interrupting ghost is currently within GhostInterruptRadius of this body. */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|Revival")
+	bool HasInterruptingGhostInRange() const;
 
 	// ~ IScrubbyGrabbableInterface
 	virtual bool CanBeGrabbedBy_Implementation(APawn* GrabberPawn, EScrubbyHandSide Hand, EScrubbyHoldMode& OutPreferredHoldMode) const override;
@@ -176,6 +192,8 @@ protected:
 
 private:
 	void TickRevivalServer();
+	void TickVoiceRevivalValidationServer();
+	void ExecuteSuccessfulRevivalServer(APawn* Reviver);
 	void ApplyAppearanceFromOwningPawn();
 	void ConfigureRagdollPhysics();
 	void ApplyCarriedRagdollState(bool bNewCarried);
@@ -189,4 +207,5 @@ private:
 	TWeakObjectPtr<UScrubbyGrabSyncComponent> RegisteredHolderGrabSync;
 	FTimerHandle RevivalTimerHandle;
 	bool bAppearanceApplied = false;
+	bool bVoiceRevivalChannelActive = false;
 };

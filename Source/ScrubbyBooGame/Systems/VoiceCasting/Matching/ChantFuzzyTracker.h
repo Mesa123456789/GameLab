@@ -28,7 +28,11 @@ public:
 	 * Processes an incoming cumulative partial or final transcript and appends
 	 * discrete state-change events (WordMatched, WordFailed, ChantCompleted, ChantFizzled).
 	 */
-	void ProcessTranscript(const FString& RawTranscript, bool bIsFinal, TArray<FVoiceChantTrackerEvent>& OutEvents);
+	void ProcessTranscript(
+		const FString& RawTranscript,
+		bool bIsFinal,
+		TArray<FVoiceChantTrackerEvent>& OutEvents,
+		int32 MaxActiveTokenIndexExclusive = INDEX_NONE);
 
 	/** Returns true once StartChant has tokenized a valid non-empty incantation. */
 	bool IsActive() const { return Tokens.Num() > 0; }
@@ -65,7 +69,11 @@ private:
 		int32 ClusterEnd = 0;
 	};
 
-	void ProcessTranscriptInternal(const FString& RawTranscript, bool bIsFinal, TArray<FVoiceChantTrackerEvent>& OutEvents);
+	void ProcessTranscriptInternal(
+		const FString& RawTranscript,
+		bool bIsFinal,
+		TArray<FVoiceChantTrackerEvent>& OutEvents,
+		int32 MaxActiveTokenIndexExclusive = INDEX_NONE);
 
 	FCandidateMatch FindBestMatchForToken(
 		const FVoiceChantToken& Target,
@@ -75,6 +83,11 @@ private:
 
 	float ScoreTokenAgainstText(const FVoiceChantToken& Target, const FString& CandidateNorm) const;
 	float GetEffectiveThreshold(EVoiceScriptKind ScriptKind) const;
+	void ApplyUnorderedPartialMatches(
+		const TArray<FSpokenWordSpan>& WordSpans,
+		const TArray<FString>& AllClusters,
+		TArray<FVoiceChantTrackerEvent>& OutEvents,
+		int32 MaxTokenExclusive = INDEX_NONE);
 	bool TryWholePhraseRescue(const FString& NormTranscript, TArray<FVoiceChantTrackerEvent>& OutEvents);
 	void ApplyMatchedPowerBonus(const FVoiceChantToken& Token, float Similarity);
 	void FinalizeResolution(bool bForceFizzle, TArray<FVoiceChantTrackerEvent>& OutEvents);

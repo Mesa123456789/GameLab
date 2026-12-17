@@ -9,6 +9,7 @@
 
 class AActor;
 class AScrubbyDownedBodyBase;
+class AScrubbyRitualItemBase;
 class UMaterialInterface;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnScrubbySpiritFormChanged, bool, bInSpiritForm);
@@ -50,6 +51,22 @@ public:
 	/** Owning client / server call: stops channeling Revival Ritual on active body. */
 	UFUNCTION(BlueprintCallable, Category = "ScrubbyBoo|Revival")
 	void EndReviveBody();
+
+	/** Owning client call: starts Talisman + UseTool voice-chant revival on the best floored downed body in range. */
+	UFUNCTION(BlueprintCallable, Category = "ScrubbyBoo|Revival")
+	bool TryBeginVoiceRevivalFromUseTool();
+
+	/** Owning client call: ends the local voice-chant revival input started by UseTool. */
+	UFUNCTION(BlueprintCallable, Category = "ScrubbyBoo|Revival")
+	void EndVoiceRevivalFromUseTool();
+
+	/** Returns the AScrubbyRitualItemBase currently held in either hand, or nullptr if none. */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|Revival")
+	AScrubbyRitualItemBase* GetHeldRitualItem() const;
+
+	/** Returns the best floored (non-carried) downed body within MaxReviveDistanceCm, preferring the aimed target. */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|Revival")
+	AScrubbyDownedBodyBase* FindBestRevivableDownedBody() const;
 
 	/** Server-only helper cancelling any active revival channel (e.g., hit by Voice Push Spell). */
 	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "ScrubbyBoo|Revival")
@@ -108,6 +125,9 @@ protected:
 	UFUNCTION(Server, Reliable)
 	void Server_EndReviveBody();
 
+	UFUNCTION(Server, Reliable)
+	void Server_BeginVoiceRevival(AScrubbyDownedBodyBase* DownedBody, AScrubbyRitualItemBase* RitualItem);
+
 	UFUNCTION(NetMulticast, Unreliable)
 	void Multicast_OnSpiritKnock(FVector_NetQuantize10 KnockLocation);
 
@@ -118,12 +138,18 @@ private:
 	UFUNCTION()
 	void HandleOwnerRagdollChanged(bool bNewRagdolled);
 
+	void HandleServerVoiceChantResolved(FName SpellId, bool bSucceeded);
+	AScrubbyRitualItemBase* GetHeldRitualItemForPawn(const APawn* TargetPawn) const;
 	void ApplySpiritFormPawnVisuals(bool bInSpirit, bool bLocalViewerIsSpirit);
 	static void RefreshAllSpiritVisualsForLocalViewer(UWorld* World);
 	bool HasOwnerAuthority() const;
 	bool IsOwnerLocallyControlled() const;
 
 	TWeakObjectPtr<AScrubbyDownedBodyBase> ActiveReviveTarget;
+	TWeakObjectPtr<AScrubbyDownedBodyBase> ActiveVoiceReviveTarget;
+	TWeakObjectPtr<AScrubbyRitualItemBase> ActiveVoiceReviveTalisman;
+	FName ActiveVoiceReviveSpellId = NAME_None;
+	bool bLocalVoiceRevivalActive = false;
 	TObjectPtr<UMaterialInterface> SavedOverlayMaterial = nullptr;
 	bool bHasSavedSpiritCollision = false;
 	ECollisionEnabled::Type SavedMeshCollisionEnabled = ECollisionEnabled::QueryAndPhysics;

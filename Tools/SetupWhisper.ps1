@@ -6,7 +6,7 @@
     multilingual Whisper model to Content/ScrubbyBoo/VoiceCasting/Models/.
 #>
 param(
-    [string]$Model = "base-q5_1",
+    [string]$Model = "small-q5_1",
     [string]$WhisperTag = "v1.7.6",
     [switch]$ForceCPU,
     [switch]$SkipBuild,
@@ -78,17 +78,36 @@ if (-not $SkipBuild) {
     }
 
     $vulkanSdk = if ($ForceCPU) { $null } else { Find-VulkanSDK }
-    $vulkanFlag = if ($vulkanSdk) { "ON" } else { "OFF" }
+    $vulkanExtraArgs = @()
+    $vulkanFlag = "OFF"
     if ($vulkanSdk) {
         $env:VULKAN_SDK = $vulkanSdk
+        $vulkanFlag = "ON"
         Write-Host "[VoiceCasting] Vulkan SDK detected ($vulkanSdk) -> enabling GPU acceleration." -ForegroundColor Green
     }
+    elseif (-not $ForceCPU) {
+        $ue5VulkanInclude = "C:\Program Files\Epic Games\UE_5.6\Engine\Source\ThirdParty\Vulkan\Include"
+        $cachedVulkanLib = Join-Path $BuildDir "vulkan-1.lib"
+        $glslcCmd = Get-Command glslc.exe -ErrorAction SilentlyContinue
+        $glslcPath = if ($glslcCmd) { $glslcCmd.Source } else { "C:\Program Files\Unity\Hub\Editor\6000.2.9f1\Editor\Data\PlaybackEngines\AndroidPlayer\NDK\shader-tools\windows-x86_64\glslc.exe" }
+
+        if ((Test-Path (Join-Path $ue5VulkanInclude "vulkan\vulkan.h")) -and (Test-Path $cachedVulkanLib) -and (Test-Path $glslcPath)) {
+            $vulkanFlag = "ON"
+            $vulkanExtraArgs += "-DVulkan_INCLUDE_DIR=$ue5VulkanInclude"
+            $vulkanExtraArgs += "-DVulkan_LIBRARY=$cachedVulkanLib"
+            $vulkanExtraArgs += "-DVulkan_GLSLC_EXECUTABLE=$glslcPath"
+            Write-Host "[VoiceCasting] Fallback Vulkan toolchain detected (UE5 Include + glslc) -> enabling GPU acceleration." -ForegroundColor Green
+        }
+        else {
+            Write-Host "[VoiceCasting] Vulkan SDK not detected -> building CPU AVX2 backend." -ForegroundColor Yellow
+        }
+    }
     else {
-        Write-Host "[VoiceCasting] Vulkan SDK not detected (or -ForceCPU) -> building CPU AVX2 backend." -ForegroundColor Yellow
+        Write-Host "[VoiceCasting] -ForceCPU specified -> building CPU AVX2 backend." -ForegroundColor Yellow
     }
 
     Write-Host "[VoiceCasting] Configuring ScrubbyWhisperBridge (SCRUBBY_ENABLE_VULKAN=$vulkanFlag)..." -ForegroundColor Cyan
-    & $cmake -S $BridgeDir -B $BuildDir -G "Visual Studio 17 2022" -A x64 "-DSCRUBBY_ENABLE_VULKAN=$vulkanFlag"
+    & $cmake -S $BridgeDir -B $BuildDir -G "Visual Studio 17 2022" -A x64 "-DSCRUBBY_ENABLE_VULKAN=$vulkanFlag" @vulkanExtraArgs
     if ($LASTEXITCODE -ne 0) { throw "CMake configure failed." }
 
     Write-Host "[VoiceCasting] Building ScrubbyWhisperBridge (Release x64)..." -ForegroundColor Cyan

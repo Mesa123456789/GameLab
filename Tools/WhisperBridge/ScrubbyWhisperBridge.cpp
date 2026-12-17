@@ -65,7 +65,8 @@ extern "C"
 		whisper_context_params ContextParams = whisper_context_default_params();
 		bool bAttemptGpu = (use_gpu != 0);
 		ContextParams.use_gpu = bAttemptGpu;
-		ContextParams.flash_attn = bAttemptGpu;
+		// whisper.cpp v1.7.6 + ggml-vulkan q5_1 corrupts attention softmax when flash_attn is true, causing token repetition loops.
+		ContextParams.flash_attn = false;
 
 		whisper_context* Context = whisper_init_from_file_with_params(model_path_utf8, ContextParams);
 		if (!Context && bAttemptGpu)

@@ -196,7 +196,7 @@ void UVoiceRecognizerSubsystem::Tick(float DeltaTime)
 			{
 				bDispatchedHangoverPartial = false;
 				const float StepInterval = FMath::Max(0.10f, ActiveSession.InferenceStepSeconds);
-				if (InferenceStepAccumulator >= StepInterval && VAD.HasActiveUtterance(0.25f))
+				if (InferenceStepAccumulator >= StepInterval && VAD.HasActiveUtterance(0.18f))
 				{
 					InferenceStepAccumulator = 0.0f;
 					bDispatchedAnySinceSpeechOnset = true;
@@ -205,7 +205,7 @@ void UVoiceRecognizerSubsystem::Tick(float DeltaTime)
 			}
 			else if (CurrentVAD == EVoiceVADState::Hangover)
 			{
-				if (!bDispatchedHangoverPartial && VAD.HasActiveUtterance(0.25f))
+				if (!bDispatchedHangoverPartial && VAD.HasActiveUtterance(0.18f))
 				{
 					bDispatchedHangoverPartial = true;
 					InferenceStepAccumulator = 0.0f;
@@ -454,18 +454,12 @@ void UVoiceRecognizerSubsystem::ResolveTierSettings(EVoicePerformanceTier Tier, 
 
 	case EVoicePerformanceTier::Auto:
 	default:
-		if (bHasGpu)
-		{
-			OutUseGpu = true;
-			OutModelFile = TEXT("ggml-small-q5_1.bin");
-		}
-		else
-		{
-			OutUseGpu = false;
-			const FString BasePath = FWhisperLocalBackend::ResolveModelPath(TEXT("ggml-base-q5_1.bin"));
-			OutModelFile = FPaths::FileExists(BasePath) ? TEXT("ggml-base-q5_1.bin") : TEXT("ggml-small-q5_1.bin");
-		}
+	{
+		OutUseGpu = bHasGpu;
+		const FString SmallPath = FWhisperLocalBackend::ResolveModelPath(TEXT("ggml-small-q5_1.bin"));
+		OutModelFile = FPaths::FileExists(SmallPath) ? TEXT("ggml-small-q5_1.bin") : TEXT("ggml-base-q5_1.bin");
 		break;
+	}
 	}
 }
 

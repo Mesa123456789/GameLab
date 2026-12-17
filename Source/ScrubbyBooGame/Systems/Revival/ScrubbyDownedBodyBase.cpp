@@ -18,6 +18,7 @@
 #include "Systems/Player/ScrubbyDurabilityComponent.h"
 #include "Systems/Player/ScrubbyPlayerBase.h"
 #include "Systems/Revival/ScrubbyRitualItemBase.h"
+#include "Systems/VoiceCasting/Gameplay/VoiceCastingComponent.h"
 
 AScrubbyDownedBodyBase::AScrubbyDownedBodyBase()
 {
@@ -333,7 +334,7 @@ bool AScrubbyDownedBodyBase::CanBeGrabbedBy_Implementation(APawn* GrabberPawn, E
 	return true;
 }
 
-void AScrubbyDownedBodyBase::OnServerGrabbed_Implementation(APawn* /*GrabberPawn*/, EScrubbyHandSide /*Hand*/, int32 /*TotalHandsOnActor*/)
+void AScrubbyDownedBodyBase::OnServerGrabbed_Implementation(APawn* GrabberPawn, EScrubbyHandSide /*Hand*/, int32 /*TotalHandsOnActor*/)
 {
 	if (!HasAuthority())
 	{
@@ -342,7 +343,14 @@ void AScrubbyDownedBodyBase::OnServerGrabbed_Implementation(APawn* /*GrabberPawn
 
 	if (bIsBeingRevived)
 	{
-		ServerStopRevival(nullptr);
+		if (bVoiceRevivalChannelActive)
+		{
+			ServerInterruptRevival(GrabberPawn);
+		}
+		else
+		{
+			ServerStopRevival(nullptr);
+		}
 	}
 
 	if (!bIsCarried)
@@ -369,6 +377,113 @@ void AScrubbyDownedBodyBase::OnServerReleased_Implementation(APawn* /*PreviousGr
 void AScrubbyDownedBodyBase::OnRep_IsCarried()
 {
 	ApplyCarriedRagdollState(bIsCarried);
+}
+
+bool AScrubbyDownedBodyBase::HasInterruptingGhostInRange() const
+{
+	return FindInterruptingGhostInRange() != nullptr;
+}
+
+bool AScrubbyDownedBodyBase::ServerBeginVoiceRevival(APawn* ReviverPawn)
+{
+	UWorld* World = GetWorld();
+	if (!HasAuthority() || !World || !IsValid(ReviverPawn) || ReviverPawn == OwningPawn || bIsCarried)
+	{
+		return false;
+	}
+
+	if (const AScrubbyPlayerBase* ReviverBase = Cast<AScrubbyPlayerBase>(ReviverPawn))
+	{
+		if (ReviverBase->IsRagdolled())
+		{
+			return false;
+		}
+	}
+
+	if (const UScrubbyDurabilityComponent* ReviverDurability = ReviverPawn->FindComponentByClass<UScrubbyDurabilityComponent>())
+	{
+		if (ReviverDurability->IsSoulDetached())
+		{
+			return false;
+		}
+	}
+
+	if (!DoesReviverHoldRitualItem(ReviverPawn))
+	{
+		return false;
+	}
+
+	if (FVector::DistSquared(GetBodyWorldLocation(), ReviverPawn->GetActorLocation()) > FMath::Square(MaxReviveDistanceCm))
+	{
+		return false;
+	}
+
+	if (HasInterruptingGhostInRange())
+	{
+		return false;
+	}
+
+	ActiveReviverPawn = ReviverPawn;
+	bIsBeingRevived = true;
+	bVoiceRevivalChannelActive = true;
+	RevivalProgress = 0.0f;
+	OnRep_RevivalState();
+
+	World->GetTimerManager().SetTimer(
+		RevivalTimerHandle,
+		this,
+		&AScrubbyDownedBodyBase::TickVoiceRevivalValidationServer,
+		0.1f,
+		true);
+
+	return true;
+}
+
+bool AScrubbyDownedBodyBase::ServerCompleteVoiceRevival(APawn* ReviverPawn)
+{
+	if (!HasAuthority() || !IsValid(ReviverPawn) || !IsValid(OwningPawn) || ReviverPawn == OwningPawn || bIsCarried)
+	{
+		return false;
+	}
+
+	if (const AScrubbyPlayerBase* ReviverBase = Cast<AScrubbyPlayerBase>(ReviverPawn))
+	{
+		if (ReviverBase->IsRagdolled())
+		{
+			return false;
+		}
+	}
+
+	if (const UScrubbyDurabilityComponent* ReviverDurability = ReviverPawn->FindComponentByClass<UScrubbyDurabilityComponent>())
+	{
+		if (ReviverDurability->IsSoulDetached())
+		{
+			return false;
+		}
+	}
+
+	if (!DoesReviverHoldRitualItem(ReviverPawn))
+	{
+		return false;
+	}
+
+	if (FVector::DistSquared(GetBodyWorldLocation(), ReviverPawn->GetActorLocation()) > FMath::Square(MaxReviveDistanceCm))
+	{
+		return false;
+	}
+
+	if (HasInterruptingGhostInRange())
+	{
+		return false;
+	}
+
+	RevivalProgress = 1.0f;
+	bIsBeingRevived = false;
+	bVoiceRevivalChannelActive = false;
+	OnRep_RevivalState();
+
+	ExecuteSuccessfulRevivalServer(ReviverPawn);
+	return true;
 }
 
 bool AScrubbyDownedBodyBase::ServerStartRevival(APawn* ReviverPawn)
@@ -399,17 +514,15 @@ bool AScrubbyDownedBodyBase::ServerStartRevival(APawn* ReviverPawn)
 
 	ActiveReviverPawn = ReviverPawn;
 	bIsBeingRevived = true;
+	bVoiceRevivalChannelActive = false;
 	OnRep_RevivalState();
 
-	if (!World->GetTimerManager().IsTimerActive(RevivalTimerHandle))
-	{
-		World->GetTimerManager().SetTimer(
-			RevivalTimerHandle,
-			this,
-			&AScrubbyDownedBodyBase::TickRevivalServer,
-			0.05f,
-			true);
-	}
+	World->GetTimerManager().SetTimer(
+		RevivalTimerHandle,
+		this,
+		&AScrubbyDownedBodyBase::TickRevivalServer,
+		0.05f,
+		true);
 
 	return true;
 }
@@ -425,6 +538,7 @@ void AScrubbyDownedBodyBase::ServerStopRevival(APawn* ReviverPawn)
 	{
 		ActiveReviverPawn.Reset();
 		bIsBeingRevived = false;
+		bVoiceRevivalChannelActive = false;
 		OnRep_RevivalState();
 
 		if (UWorld* World = GetWorld())
@@ -442,8 +556,12 @@ void AScrubbyDownedBodyBase::ServerInterruptRevival(AActor* Interrupter)
 	}
 
 	const bool bWasChanneling = bIsBeingRevived || RevivalProgress > 0.0f;
+	const bool bWasVoiceRevival = bVoiceRevivalChannelActive;
+	APawn* ActiveReviver = ActiveReviverPawn.Get();
+
 	ActiveReviverPawn.Reset();
 	bIsBeingRevived = false;
+	bVoiceRevivalChannelActive = false;
 	RevivalProgress = 0.0f;
 	OnRep_RevivalState();
 
@@ -452,10 +570,94 @@ void AScrubbyDownedBodyBase::ServerInterruptRevival(AActor* Interrupter)
 		World->GetTimerManager().ClearTimer(RevivalTimerHandle);
 	}
 
+	if (bWasVoiceRevival && IsValid(ActiveReviver))
+	{
+		if (UVoiceCastingComponent* VoiceCast = ActiveReviver->FindComponentByClass<UVoiceCastingComponent>())
+		{
+			VoiceCast->ServerInterruptActiveChant();
+		}
+	}
+
 	if (bWasChanneling)
 	{
 		Multicast_OnRevivalInterrupted(Interrupter);
 	}
+}
+
+void AScrubbyDownedBodyBase::TickVoiceRevivalValidationServer()
+{
+	if (!HasAuthority() || !bIsBeingRevived || !bVoiceRevivalChannelActive)
+	{
+		return;
+	}
+
+	APawn* Reviver = ActiveReviverPawn.Get();
+	if (!IsValid(Reviver) || !IsValid(OwningPawn) || bIsCarried || !DoesReviverHoldRitualItem(Reviver))
+	{
+		ServerInterruptRevival(Reviver);
+		return;
+	}
+
+	if (const AScrubbyPlayerBase* ReviverBase = Cast<AScrubbyPlayerBase>(Reviver))
+	{
+		if (ReviverBase->IsRagdolled())
+		{
+			ServerInterruptRevival(Reviver);
+			return;
+		}
+	}
+
+	if (const UScrubbyDurabilityComponent* ReviverDurability = Reviver->FindComponentByClass<UScrubbyDurabilityComponent>())
+	{
+		if (ReviverDurability->IsSoulDetached())
+		{
+			ServerInterruptRevival(Reviver);
+			return;
+		}
+	}
+
+	if (FVector::DistSquared(GetBodyWorldLocation(), Reviver->GetActorLocation()) > FMath::Square(MaxReviveDistanceCm))
+	{
+		ServerInterruptRevival(Reviver);
+		return;
+	}
+
+	if (AActor* GhostInterrupter = FindInterruptingGhostInRange())
+	{
+		ServerInterruptRevival(GhostInterrupter);
+		return;
+	}
+}
+
+void AScrubbyDownedBodyBase::ExecuteSuccessfulRevivalServer(APawn* Reviver)
+{
+	if (!HasAuthority() || !IsValid(OwningPawn))
+	{
+		return;
+	}
+
+	if (UWorld* World = GetWorld())
+	{
+		World->GetTimerManager().ClearTimer(RevivalTimerHandle);
+	}
+
+	OwningPawn->SetActorLocation(GetBodyWorldLocation() + FVector(0.0f, 0.0f, 90.0f), false, nullptr, ETeleportType::TeleportPhysics);
+
+	if (UScrubbyDurabilityComponent* TargetDurability = OwningPawn->FindComponentByClass<UScrubbyDurabilityComponent>())
+	{
+		TargetDurability->ServerRevivePlayer(1);
+	}
+
+	if (IsValid(Reviver))
+	{
+		if (AScrubbyMissionPlayerState* ReviverPS = Reviver->GetPlayerState<AScrubbyMissionPlayerState>())
+		{
+			ReviverPS->ServerRecordRevive();
+		}
+	}
+
+	OnRevivalCompleted.Broadcast(OwningPawn, Reviver);
+	Destroy();
 }
 
 void AScrubbyDownedBodyBase::TickRevivalServer()
@@ -507,25 +709,7 @@ void AScrubbyDownedBodyBase::TickRevivalServer()
 
 	if (RevivalProgress >= 1.0f - KINDA_SMALL_NUMBER)
 	{
-		if (UWorld* World = GetWorld())
-		{
-			World->GetTimerManager().ClearTimer(RevivalTimerHandle);
-		}
-
-		OwningPawn->SetActorLocation(GetBodyWorldLocation() + FVector(0.0f, 0.0f, 90.0f), false, nullptr, ETeleportType::TeleportPhysics);
-
-		if (UScrubbyDurabilityComponent* TargetDurability = OwningPawn->FindComponentByClass<UScrubbyDurabilityComponent>())
-		{
-			TargetDurability->ServerRevivePlayer(1);
-		}
-
-		if (AScrubbyMissionPlayerState* ReviverPS = Reviver->GetPlayerState<AScrubbyMissionPlayerState>())
-		{
-			ReviverPS->ServerRecordRevive();
-		}
-
-		OnRevivalCompleted.Broadcast(OwningPawn, Reviver);
-		Destroy();
+		ExecuteSuccessfulRevivalServer(Reviver);
 	}
 }
 

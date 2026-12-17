@@ -15,6 +15,7 @@
 #include "Systems/Input/ScrubbyInputConfigDataAsset.h"
 #include "Systems/Player/ScrubbyDurabilityComponent.h"
 #include "Systems/Player/ScrubbyPlayerBase.h"
+#include "Systems/Revival/ScrubbyRevivalComponent.h"
 #include "Systems/Settings/ScrubbySettingsSubsystem.h"
 #include "Systems/Settings/ScrubbySettingsTypes.h"
 #include "Systems/VoiceCasting/Gameplay/VoiceCastingComponent.h"
@@ -562,6 +563,10 @@ void UScrubbyInputComponent::ReleaseTransientHoldStates()
 	HandleHoldActionState(bIsJumping, false, OnJumpChanged);
 	HandleHoldActionState(bIsGrabbingLeft, false, OnGrabLeftChanged);
 	HandleHoldActionState(bIsGrabbingRight, false, OnGrabRightChanged);
+	if (bUsingToolForRevival)
+	{
+		HandleUseToolReleased(FInputActionValue());
+	}
 	HandleHoldActionState(bIsUsingTool, false, OnUseToolChanged);
 
 	if (bIsPushToTalkActive)
@@ -655,11 +660,39 @@ void UScrubbyInputComponent::HandleGrabRightReleased(const FInputActionValue& Va
 
 void UScrubbyInputComponent::HandleUseToolStarted(const FInputActionValue& Value)
 {
+	if (bAutoRouteToCppSystems)
+	{
+		if (AActor* Owner = GetOwner())
+		{
+			if (UScrubbyRevivalComponent* RevivalComp = Owner->FindComponentByClass<UScrubbyRevivalComponent>())
+			{
+				if (RevivalComp->TryBeginVoiceRevivalFromUseTool())
+				{
+					bUsingToolForRevival = true;
+					return;
+				}
+			}
+		}
+	}
+
 	HandleHoldActionState(bIsUsingTool, true, OnUseToolChanged);
 }
 
 void UScrubbyInputComponent::HandleUseToolReleased(const FInputActionValue& Value)
 {
+	if (bUsingToolForRevival)
+	{
+		bUsingToolForRevival = false;
+		if (AActor* Owner = GetOwner())
+		{
+			if (UScrubbyRevivalComponent* RevivalComp = Owner->FindComponentByClass<UScrubbyRevivalComponent>())
+			{
+				RevivalComp->EndVoiceRevivalFromUseTool();
+			}
+		}
+		return;
+	}
+
 	HandleHoldActionState(bIsUsingTool, false, OnUseToolChanged);
 }
 

@@ -886,27 +886,28 @@ FString FVoiceTextNormalizer::ComputePhoneticKey(const FString& NormalizedText, 
 				}
 			}
 
-			// Soften Thai vowel length pairs so short/long ASR swaps match cleanly.
+			// Soften Thai vowel pairs commonly swapped by Whisper.
 			switch (Ch)
 			{
 			case 0x0E34: Ch = 0x0E35; break; // ิ -> ี
+			case 0x0E36: Ch = 0x0E37; break; // ึ -> ื
 			case 0x0E38: Ch = 0x0E39; break; // ุ -> ู
 			case 0x0E30:
 			case 0x0E31: Ch = 0x0E32; break; // ะ, ั -> า
+			case 0x0E41: Ch = 0x0E40; break; // แ -> เ
+			case 0x0E44: Ch = 0x0E43; break; // ไ -> ใ
 			default: break;
 			}
 
-			// Collapse Thai homophonous consonant classes.
+			// Collapse Thai homophonous & ASR-swapped consonant stop classes.
 			switch (Ch)
 			{
-			case 0x0E02: case 0x0E03: case 0x0E04: case 0x0E05: case 0x0E06: Ch = 0x0E04; break; // ขฃคฅฆ -> ค
+			case 0x0E01: case 0x0E02: case 0x0E03: case 0x0E04: case 0x0E05: case 0x0E06: Ch = 0x0E04; break; // กขฃคฅฆ -> ค
 			case 0x0E0B: case 0x0E28: case 0x0E29: case 0x0E2A: Ch = 0x0E2A; break; // ซศษส -> ส
-			case 0x0E16: case 0x0E10: case 0x0E11: case 0x0E12: case 0x0E17: case 0x0E18: Ch = 0x0E17; break; // ถฐฑฒทธ -> ท
-			case 0x0E1C: case 0x0E1E: case 0x0E20: Ch = 0x0E1E; break; // ผพภ -> พ
+			case 0x0E0E: case 0x0E14: case 0x0E0F: case 0x0E15: case 0x0E16: case 0x0E10: case 0x0E11: case 0x0E12: case 0x0E17: case 0x0E18: Ch = 0x0E17; break; // ฎดฏตถฐฑฒทธ -> ท
+			case 0x0E1A: case 0x0E1B: case 0x0E1C: case 0x0E1E: case 0x0E20: Ch = 0x0E1E; break; // บปผพภ -> พ
 			case 0x0E13: case 0x0E19: Ch = 0x0E19; break; // ณน -> น
 			case 0x0E23: case 0x0E25: case 0x0E2C: Ch = 0x0E25; break; // รลฬ -> ล
-			case 0x0E0E: case 0x0E14: Ch = 0x0E14; break; // ฎด -> ด
-			case 0x0E0F: case 0x0E15: Ch = 0x0E15; break; // ฏต -> ต
 			case 0x0E08: case 0x0E09: case 0x0E0A: case 0x0E0C: Ch = 0x0E0A; break; // จฉชฌ -> ช
 			case 0x0E0D: case 0x0E22: Ch = 0x0E22; break; // ญย -> ย
 			case 0x0E1D: case 0x0E1F: Ch = 0x0E1F; break; // ฝฟ -> ฟ

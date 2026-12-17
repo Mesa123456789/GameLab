@@ -297,6 +297,7 @@ private:
 	bool bIsGrabbingLeft = false;
 	bool bIsGrabbingRight = false;
 	bool bIsUsingTool = false;
+	bool bUsingToolForRevival = false;
 	bool bIsPushToTalkActive = false;
 	bool bIsVoiceCasting = false;
 
