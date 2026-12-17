@@ -24,6 +24,9 @@ public:
 	/** Returns true when this component drives the ghost's custom AI loop instead of the generic AI controller loop. */
 	virtual bool HandlesCustomAI() const { return true; }
 
+	/** Returns true when this behavior is in a phase that must ignore gaze-freeze (e.g., Puppet Tug-of-War). */
+	virtual bool ShouldBlockGazeFreeze() const { return false; }
+
 	/** Returns true during the ghost's specific Mop Lv.3 Counter-Swing window. */
 	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|AI")
 	virtual bool IsInCustomCounterWindow() const { return false; }

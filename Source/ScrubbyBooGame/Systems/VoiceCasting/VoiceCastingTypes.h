@@ -69,8 +69,8 @@ enum class EVoiceActivationMode : uint8
 UENUM(BlueprintType)
 enum class EVoicePerformanceTier : uint8
 {
-	/** Automatically chooses GPU + small-q5_1 when Vulkan is built, or CPU + base-q5_1 on CPU-only PCs. */
-	Auto UMETA(DisplayName = "Auto (Hardware Adaptive)"),
+	/** Defaults to highest quality small-q5_1 (uses GPU when Vulkan is built, CPU otherwise). */
+	Auto UMETA(DisplayName = "Auto (Highest Quality)"),
 	/** Prefers GPU (if available) + small-q5_1 for highest multilingual accuracy. */
 	HighQualityGPU UMETA(DisplayName = "High Quality (small-q5_1)"),
 	/** Low-end friendly CPU AVX2 preset using base-q5_1 (~57 MB). */
@@ -315,8 +315,8 @@ struct SCRUBBYBOOGAME_API FVoiceChantMatchConfig
 	float ThaiToneMismatchCost = 0.20f;
 
 	/** Number of future target tokens to scan ahead when a spoken word was dropped or mangled. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ScrubbyBoo|VoiceCasting", meta = (ClampMin = "0", ClampMax = "5"))
-	int32 LookaheadTokens = 2;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ScrubbyBoo|VoiceCasting", meta = (ClampMin = "0", ClampMax = "6"))
+	int32 LookaheadTokens = 4;
 
 	/** Maximum Wrong tokens allowed before the entire chant immediately fizzles. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ScrubbyBoo|VoiceCasting", meta = (ClampMin = "0", ClampMax = "10"))
@@ -335,8 +335,20 @@ struct SCRUBBYBOOGAME_API FVoiceChantMatchConfig
 	float FizzlePowerPenalty = 0.25f;
 
 	/** Minimum ratio of Correct/Total tokens required at chant end to succeed. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ScrubbyBoo|VoiceCasting", meta = (ClampMin = "0.2", ClampMax = "1.0"))
-	float MinCompletionRatio = 0.65f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ScrubbyBoo|VoiceCasting", meta = (ClampMin = "0.15", ClampMax = "1.0"))
+	float MinCompletionRatio = 0.55f;
+
+	/** Allows spoken words to match any remaining incantation word out-of-order (Super Shout Showdown style). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ScrubbyBoo|VoiceCasting")
+	bool bEnableOrderIndependentPartialMatch = true;
+
+	/** When true, exceeding MaxAllowedMistakes hard-fizzles the chant; when false, mistakes only reduce bonus power. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ScrubbyBoo|VoiceCasting")
+	bool bFizzleOnMaxMistakes = false;
+
+	/** Minimum number of matched keywords that guarantees a partial cast even on long multi-line chants. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ScrubbyBoo|VoiceCasting", meta = (ClampMin = "1", ClampMax = "6"))
+	int32 MinKeywordsToPartialCast = 2;
 
 	/** Minimum clamped final spell power. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ScrubbyBoo|VoiceCasting", meta = (ClampMin = "0.05", ClampMax = "2.0"))
@@ -614,7 +626,77 @@ struct SCRUBBYBOOGAME_API FVoiceSpellCastContext
 	UPROPERTY(BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting")
 	int32 CleanLinesCompleted = 0;
 
-	/** Spell power/range multiplier computed from CleanLinesCompleted (1.0 + CleanLines * Step). */
+	/** Spell power/range multiplier computed from chant length (or CleanLinesCompleted legacy). */
 	UPROPERTY(BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting")
 	float LinePowerMultiplier = 1.0f;
+};
+
+/** Validation summary and predicted chant-length power metrics for a custom incantation. */
+USTRUCT(BlueprintType)
+struct SCRUBBYBOOGAME_API FVoiceIncantationValidationResult
+{
+	GENERATED_BODY()
+
+	/** True when the custom incantation passed all minimum-length and anti-spam checks. */
+	UPROPERTY(BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting")
+	bool bIsValid = false;
+
+	/** Human-readable error message explaining why validation failed (empty when valid). */
+	UPROPERTY(BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting")
+	FText ErrorReason;
+
+	/** Non-whitespace Unicode grapheme cluster count of the sanitized incantation. */
+	UPROPERTY(BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting")
+	int32 GraphemeCount = 0;
+
+	/** Total tokenized words in the sanitized incantation. */
+	UPROPERTY(BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting")
+	int32 TokenCount = 0;
+
+	/** Count of unique normalized words in the sanitized incantation. */
+	UPROPERTY(BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting")
+	int32 UniqueTokenCount = 0;
+
+	/** Validated syllable count computed from unique tokens (anti-spam protected). */
+	UPROPERTY(BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting")
+	int32 ValidatedSyllableCount = 0;
+
+	/** Predicted Push/Spell tier derived from ValidatedSyllableCount (1=Short, 2=Medium, 3=Long, 4=Grand Aria). */
+	UPROPERTY(BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting")
+	int32 PredictedPowerTier = 1;
+
+	/** Predicted FinalSpellPower multiplier derived from ValidatedSyllableCount. */
+	UPROPERTY(BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting")
+	float PredictedSpellPower = 1.0f;
+};
+
+/** Progress state of a single line inside the full-dialogue teleprompter view. */
+UENUM(BlueprintType)
+enum class EVoiceChantLineState : uint8
+{
+	/** Line already spoken earlier in the active chant. */
+	Completed UMETA(DisplayName = "Completed"),
+	/** Current line the player should speak right now. */
+	Active UMETA(DisplayName = "Active"),
+	/** Upcoming line later in the active chant. */
+	Upcoming UMETA(DisplayName = "Upcoming")
+};
+
+/** Single dialogue line entry exposed for full-dialogue teleprompter widgets. */
+USTRUCT(BlueprintType)
+struct SCRUBBYBOOGAME_API FVoiceChantDialogueLine
+{
+	GENERATED_BODY()
+
+	/** Zero-based line index inside the chant incantation. */
+	UPROPERTY(BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting")
+	int32 LineIndex = 0;
+
+	/** Display text for this dialogue line. */
+	UPROPERTY(BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting")
+	FString LineText;
+
+	/** Whether this line is already Completed, currently Active, or Upcoming. */
+	UPROPERTY(BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting")
+	EVoiceChantLineState State = EVoiceChantLineState::Upcoming;
 };

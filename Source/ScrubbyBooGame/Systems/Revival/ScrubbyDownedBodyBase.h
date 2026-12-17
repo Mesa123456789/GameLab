@@ -10,8 +10,11 @@
 
 class APawn;
 class APlayerState;
+class UAnimSequenceBase;
+class USceneComponent;
+class UScrubbyGrabSyncComponent;
+class USkeletalMeshComponent;
 class USphereComponent;
-class UStaticMeshComponent;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnScrubbyDownedBodyRevivalProgress, float, NormalizedProgress, bool, bIsChanneling);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnScrubbyDownedBodyRevived, APawn*, RevivedPawn, APawn*, ReviverPawn);
@@ -30,6 +33,8 @@ class SCRUBBYBOOGAME_API AScrubbyDownedBodyBase : public AActor, public IScrubby
 public:
 	AScrubbyDownedBodyBase();
 
+	virtual void BeginPlay() override;
+	virtual void Tick(float DeltaTime) override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 
@@ -53,6 +58,14 @@ public:
 	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "ScrubbyBoo|Revival")
 	bool ServerStartRevival(APawn* ReviverPawn);
 
+	/** Server-only attempt to begin a voice-chant Revival Ritual (requires holding a talisman, floored body, and no interrupting ghost). */
+	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "ScrubbyBoo|Revival")
+	bool ServerBeginVoiceRevival(APawn* ReviverPawn);
+
+	/** Server-only completion of a voice-chant Revival Ritual after the chant resolves cleanly. */
+	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "ScrubbyBoo|Revival")
+	bool ServerCompleteVoiceRevival(APawn* ReviverPawn);
+
 	/** Server-only stop channeling without penalty (e.g., reviver released input). */
 	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "ScrubbyBoo|Revival")
 	void ServerStopRevival(APawn* ReviverPawn);
@@ -73,14 +86,57 @@ public:
 	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|Revival")
 	APawn* GetOwningSoulPawn() const { return OwningPawn; }
 
+	/** Returns the live world location of the ragdolled body (pelvis bone when simulating, or actor root). */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|Revival")
+	FVector GetBodyWorldLocation() const;
+
+	/** Returns the ragdoll skeletal mesh representing this downed body. */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|Revival")
+	USkeletalMeshComponent* GetRagdollMesh() const { return RagdollMesh; }
+
+	/** Returns true while a teammate is carrying this downed body. */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|Revival")
+	bool IsCarried() const { return bIsCarried; }
+
+	/** Returns maximum distance (cm) allowed between reviver and this body during revival. */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|Revival")
+	float GetMaxReviveDistanceCm() const { return MaxReviveDistanceCm; }
+
+	/** Returns true if an interrupting ghost is currently within GhostInterruptRadius of this body. */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|Revival")
+	bool HasInterruptingGhostInRange() const;
+
 	// ~ IScrubbyGrabbableInterface
 	virtual bool CanBeGrabbedBy_Implementation(APawn* GrabberPawn, EScrubbyHandSide Hand, EScrubbyHoldMode& OutPreferredHoldMode) const override;
-	virtual bool AllowsMultiPlayerGrab_Implementation() const override { return true; }
+	virtual bool AllowsMultiPlayerGrab_Implementation() const override { return false; }
+	virtual bool ManagesOwnHeldPhysics_Implementation() const override { return true; }
+	virtual void OnServerGrabbed_Implementation(APawn* GrabberPawn, EScrubbyHandSide Hand, int32 TotalHandsOnActor) override;
+	virtual void OnServerReleased_Implementation(APawn* PreviousGrabberPawn, EScrubbyHandSide Hand, int32 RemainingHandsOnActor) override;
 
 protected:
-	/** Physics collider/mesh representing the downed body (PhysicsDrag-enabled). */
+	/** Ragdoll skeletal mesh (root) representing the downed player body. */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "ScrubbyBoo|Revival")
-	TObjectPtr<UStaticMeshComponent> BodyMesh;
+	TObjectPtr<USkeletalMeshComponent> RagdollMesh;
+
+	/** Pelvis/root physics bone tracked for carry grip, revival proximity, and teleport placement. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Revival")
+	FName PelvisBoneName = TEXT("pelvis");
+
+	/** Local offset (cm) applied to RagdollMesh relative to the carrier's hold point so the waist/pelvis sits cleanly at hand height. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Revival")
+	FVector CarriedMeshOffset = FVector(0.0f, 0.0f, -80.0f);
+
+	/** Optional rotation offset applied to the carried body mesh relative to the carry grip point. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Revival")
+	FRotator CarriedMeshRotationOffset = FRotator::ZeroRotator;
+
+	/** If true, keeps the carried body upright (yaw-only, zero pitch/roll) with its grip offset locked straight down in world space so pitching the camera up/down never swings or tilts it out of hand. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Revival")
+	bool bKeepUprightWhileCarried = true;
+
+	/** Optional looping animation/pose played while carried; if null, resets cleanly to reference pose centered on origin. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Revival")
+	TObjectPtr<UAnimSequenceBase> CarriedPoseAnimation = nullptr;
 
 	/** Interaction sphere for locating/channeling revival on this body. */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "ScrubbyBoo|Revival")
@@ -103,7 +159,7 @@ protected:
 	bool bRequireRitualItem = false;
 
 	/** Replicated Soul-Detached pawn linked to this body. */
-	UPROPERTY(Replicated, BlueprintReadOnly, Category = "ScrubbyBoo|Revival")
+	UPROPERTY(ReplicatedUsing = OnRep_OwningPawn, BlueprintReadOnly, Category = "ScrubbyBoo|Revival")
 	TObjectPtr<APawn> OwningPawn = nullptr;
 
 	/** Replicated PlayerState linked to this body. */
@@ -118,17 +174,38 @@ protected:
 	UPROPERTY(ReplicatedUsing = OnRep_RevivalState, BlueprintReadOnly, Category = "ScrubbyBoo|Revival")
 	bool bIsBeingRevived = false;
 
+	/** Replicated flag indicating a teammate is currently carrying this body. */
+	UPROPERTY(ReplicatedUsing = OnRep_IsCarried, BlueprintReadOnly, Category = "ScrubbyBoo|Revival")
+	bool bIsCarried = false;
+
+	UFUNCTION()
+	void OnRep_OwningPawn();
+
 	UFUNCTION()
 	void OnRep_RevivalState();
+
+	UFUNCTION()
+	void OnRep_IsCarried();
 
 	UFUNCTION(NetMulticast, Unreliable)
 	void Multicast_OnRevivalInterrupted(AActor* Interrupter);
 
 private:
 	void TickRevivalServer();
+	void TickVoiceRevivalValidationServer();
+	void ExecuteSuccessfulRevivalServer(APawn* Reviver);
+	void ApplyAppearanceFromOwningPawn();
+	void ConfigureRagdollPhysics();
+	void ApplyCarriedRagdollState(bool bNewCarried);
+	void TryApplyCarryOffsetToAttachParent();
+	void ClearHolderTickPrerequisite();
 	bool DoesReviverHoldRitualItem(const APawn* ReviverPawn) const;
 	AActor* FindInterruptingGhostInRange() const;
 
 	TWeakObjectPtr<APawn> ActiveReviverPawn;
+	TWeakObjectPtr<USceneComponent> LastAppliedCarryAttachParent;
+	TWeakObjectPtr<UScrubbyGrabSyncComponent> RegisteredHolderGrabSync;
 	FTimerHandle RevivalTimerHandle;
+	bool bAppearanceApplied = false;
+	bool bVoiceRevivalChannelActive = false;
 };

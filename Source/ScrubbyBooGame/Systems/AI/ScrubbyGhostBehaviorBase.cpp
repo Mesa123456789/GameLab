@@ -5,6 +5,7 @@
 #include "AIController.h"
 #include "GameFramework/Pawn.h"
 #include "Navigation/PathFollowingComponent.h"
+#include "ScrubbyBooGame.h"
 #include "Systems/AI/ScrubbyGhostCharacter.h"
 #include "Systems/Player/ScrubbyDurabilityComponent.h"
 
@@ -64,6 +65,44 @@ bool UScrubbyGhostBehaviorBase::RequestMoveToActorIfNeeded(
 	}
 
 	const FVector TargetLoc = TargetActor->GetActorLocation();
+	const AScrubbyGhostCharacter* Ghost = GetOwningGhost();
+	if (Ghost && Ghost->HasTerritoryBound() && !Ghost->IsPointInsideTerritory(TargetLoc))
+	{
+		const FVector EdgePoint = Ghost->ClampPointToTerritory(TargetLoc);
+		AI->SetFocus(TargetActor);
+
+		const float EdgeStopDist = FMath::Max(AcceptanceRadius, 60.0f);
+		if (FVector::DistSquared2D(Ghost->GetActorLocation(), EdgePoint) <= FMath::Square(EdgeStopDist))
+		{
+			AI->StopMovement();
+			InOutLastTarget = TargetActor;
+			InOutLastTargetLocation = EdgePoint;
+			return true;
+		}
+
+		const bool bIsMoving = (AI->GetMoveStatus() == EPathFollowingStatus::Moving);
+		const bool bSameEdge = (InOutLastTarget.Get() == TargetActor)
+			&& FVector::DistSquared(EdgePoint, InOutLastTargetLocation) < FMath::Square(RetargetDistanceCm);
+		if (bIsMoving && bSameEdge)
+		{
+			return true;
+		}
+
+		const EPathFollowingRequestResult::Type Req = AI->MoveToLocation(EdgePoint, FMath::Max(AcceptanceRadius, 45.0f));
+		if (Req == EPathFollowingRequestResult::Failed)
+		{
+			if (InOutLastTarget.Get() != TargetActor)
+			{
+				UE_LOG(LogScrubbyBooGame, Warning, TEXT("%s: MoveToLocation(TerritoryEdge %s) failed (check NavMesh coverage)."), *GetNameSafe(Ghost), *EdgePoint.ToCompactString());
+			}
+			return false;
+		}
+
+		InOutLastTarget = TargetActor;
+		InOutLastTargetLocation = EdgePoint;
+		return true;
+	}
+
 	const bool bIsMoving = (AI->GetMoveStatus() == EPathFollowingStatus::Moving);
 	const bool bSameTarget = (InOutLastTarget.Get() == TargetActor);
 	const bool bDrifted = !bSameTarget
@@ -77,6 +116,14 @@ bool UScrubbyGhostBehaviorBase::RequestMoveToActorIfNeeded(
 	const EPathFollowingRequestResult::Type Req = AI->MoveToActor(TargetActor, AcceptanceRadius);
 	if (Req == EPathFollowingRequestResult::Failed)
 	{
+		if (InOutLastTarget.Get() != TargetActor)
+		{
+			UE_LOG(LogScrubbyBooGame, Warning, TEXT("%s: MoveToActor(%s at %s) failed (TerritoryBound=%s — check NavMesh coverage)."),
+				*GetNameSafe(Ghost),
+				*GetNameSafe(TargetActor),
+				*TargetLoc.ToCompactString(),
+				(Ghost && Ghost->HasTerritoryBound()) ? TEXT("true") : TEXT("false"));
+		}
 		return false;
 	}
 
@@ -100,15 +147,20 @@ bool UScrubbyGhostBehaviorBase::RequestMoveToLocationIfNeeded(
 		return false;
 	}
 
+	const AScrubbyGhostCharacter* Ghost = GetOwningGhost();
+	const FVector EffectiveDestination = (Ghost && Ghost->HasTerritoryBound())
+		? Ghost->ClampPointToTerritory(Destination)
+		: Destination;
+
 	const bool bIsMoving = (AI->GetMoveStatus() == EPathFollowingStatus::Moving);
 	const bool bSameDest = bInOutMoveActive
-		&& FVector::DistSquared(Destination, InOutLastDestination) <= FMath::Square(DestinationToleranceCm);
+		&& FVector::DistSquared(EffectiveDestination, InOutLastDestination) <= FMath::Square(DestinationToleranceCm);
 	if (bIsMoving && bSameDest)
 	{
 		return true;
 	}
 
-	const EPathFollowingRequestResult::Type Req = AI->MoveToLocation(Destination, AcceptanceRadius);
+	const EPathFollowingRequestResult::Type Req = AI->MoveToLocation(EffectiveDestination, AcceptanceRadius);
 	if (Req == EPathFollowingRequestResult::Failed)
 	{
 		bInOutMoveActive = false;
@@ -123,6 +175,6 @@ bool UScrubbyGhostBehaviorBase::RequestMoveToLocationIfNeeded(
 	}
 
 	bInOutMoveActive = true;
-	InOutLastDestination = Destination;
+	InOutLastDestination = EffectiveDestination;
 	return true;
 }

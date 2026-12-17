@@ -31,7 +31,7 @@ public:
 
 	/** Extra server timeout grace buffer (seconds) so final client Whisper flush can finish cleanly near the end of a chant. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting", meta = (ClampMin = "0.0", ClampMax = "10.0"))
-	float ServerFlushGraceSeconds = 2.0f;
+	float ServerFlushGraceSeconds = 4.0f;
 
 	/** Server anti-cheat minimum milliseconds per matched token before a completion is accepted. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting", meta = (ClampMin = "0.0", ClampMax = "500.0"))
@@ -55,7 +55,7 @@ public:
 
 	/** Interval (seconds) between live partial inference dispatches while speaking. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting", meta = (ClampMin = "0.1", ClampMax = "1.5"))
-	float InferenceStepSeconds = 0.30f;
+	float InferenceStepSeconds = 0.15f;
 
 	/** When true, chanting and casting report noise to nearby AScrubbyGhostAIController listeners. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting")
@@ -77,17 +77,49 @@ public:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting", meta = (ClampMin = "0.0", ClampMax = "4.0"))
 	float MaxShoutNoiseLoudness = 1.65f;
 
-	/** Maximum consecutive identical tokens allowed in a player-authored custom incantation (e.g. 3 allows "Boom Boom Boom"). */
+	/** Maximum consecutive identical tokens allowed in a player-authored custom incantation (e.g. 2 allows "Boom Boom"). */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting", meta = (ClampMin = "1", ClampMax = "6"))
-	int32 MaxConsecutiveDuplicateTokens = 3;
+	int32 MaxConsecutiveDuplicateTokens = 2;
+
+	/** Minimum non-whitespace grapheme characters required in a custom incantation. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting", meta = (ClampMin = "1", ClampMax = "32"))
+	int32 MinCustomIncantationChars = 4;
+
+	/** Minimum validated syllable count required in a custom incantation. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting", meta = (ClampMin = "1", ClampMax = "12"))
+	int32 MinCustomIncantationSyllables = 2;
+
+	/** Maximum consecutive identical non-whitespace grapheme characters allowed (blocks "aaaa", "5555", "กกกก" spam). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting", meta = (ClampMin = "2", ClampMax = "8"))
+	int32 MaxConsecutiveRepeatedChars = 3;
+
+	/** Minimum ratio of unique normalized words required when a custom incantation has at least 3 words. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting", meta = (ClampMin = "0.1", ClampMax = "1.0"))
+	float MinUniqueTokenRatio = 0.50f;
 
 	/** Channel duration (seconds) required when using the No-Mic Hold-to-Cast fallback. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting", meta = (ClampMin = "0.5", ClampMax = "10.0"))
 	float NoMicHoldChannelSeconds = 2.0f;
 
-	/** When true, releasing the chant key early fires the spell at whatever syllable tier was matched instead of fizzling. */
+	/** When true, releasing the chant key early fires the spell at whatever syllable tier was matched instead of fizzling (false = must complete chant). */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting")
-	bool bAllowEarlyReleaseCast = true;
+	bool bAllowEarlyReleaseCast = false;
+
+	/** Full-chant matched token ratio (0..1) required to qualify as a completed chant anywhere in the incantation. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting", meta = (ClampMin = "0.2", ClampMax = "1.0"))
+	float CompleteChantMatchRatio = 0.55f;
+
+	/** Forgiving matched token ratio (0..1) allowed when the player reaches and matches on the final teleprompter line. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting", meta = (ClampMin = "0.15", ClampMax = "1.0"))
+	float FinalLineForgivingMatchRatio = 0.50f;
+
+	/** Minimum fraction of tokens that must match on EVERY line of a multi-line spell (blocks skipping straight to the last 2 words). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float MinLineMatchRatioForCompletion = 0.35f;
+
+	/** Minimum plausible Voice speaking duration (seconds per validated syllable) required before completion (0 disables). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting", meta = (ClampMin = "0.0", ClampMax = "0.5"))
+	float MinPlausibleSecondsPerSyllable = 0.14f;
 
 	/** Minimum matched syllables required for an early-release cast to succeed (default 2 = Short Push tier). */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting", meta = (ClampMin = "1", ClampMax = "20"))

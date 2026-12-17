@@ -8,6 +8,7 @@
 #include "ScrubbyPuppetBehaviorComponent.generated.h"
 
 class APawn;
+class APlayerController;
 class UGazeDetectionComponent;
 
 /** Behavioral state machine for G1 Puppet (ผีหุ่น). */
@@ -81,9 +82,11 @@ public:
 
 	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+	virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
 	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 
 	virtual bool IsInCustomCounterWindow() const override { return PuppetPhase == EScrubbyPuppetPhase::Reaching; }
+	virtual bool ShouldBlockGazeFreeze() const override { return PuppetPhase == EScrubbyPuppetPhase::TugOfWar; }
 	virtual void OnGhostCountered() override;
 	virtual void OnGhostStunned(float Duration) override;
 	virtual void OnGhostStunEnded() override;
@@ -118,7 +121,35 @@ public:
 	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|AI|Puppet")
 	const FScrubbyTugSkillCheckState& GetSkillCheckState() const { return SkillCheckState; }
 
+	/** Returns true while the Puppet is playing its post-QTE-fail or direct-attack strike animation. */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|AI|Puppet")
+	bool IsPlayingAttackStrike() const { return bPlayingAttackStrike; }
+
 protected:
+	/** If true, completing Reaching starts the Tug-of-War QTE skill check; if false, Puppet performs a direct melee strike instead. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|AI|Puppet")
+	bool bEnableTugSkillCheck = true;
+
+	/** Seconds spent in the direct attack strike animation before retreating when bEnableTugSkillCheck is false. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|AI|Puppet", meta = (ClampMin = "0.1"))
+	float DirectAttackDuration = 1.0f;
+
+	/** If true, smoothly rotates the grabbed player's camera to face the Puppet and locks movement/look input during QTE. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|AI|Puppet|Camera")
+	bool bForceTargetFacePuppetDuringQTE = true;
+
+	/** Interpolation speed for smoothly turning the grabbed player's camera toward the Puppet during QTE. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|AI|Puppet|Camera", meta = (ClampMin = "1.0", ClampMax = "60.0"))
+	float ForceFaceTurnSpeed = 12.0f;
+
+	/** Vertical offset (cm) above the Puppet's actor origin to aim the grabbed player's camera at (e.g., face/chest height). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|AI|Puppet|Camera")
+	float ForceFacePuppetFocusHeightOffset = 55.0f;
+
+	/** Draws a live debug QTE bar on screen in non-shipping builds for the grabbed local player. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|AI|Puppet|Debug")
+	bool bShowDebugQTEOnScreen = true;
+
 	/** Continuous unwatched seconds required before Puppet starts moving toward tool-holders (GDD: 1.5s). */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|AI|Puppet", meta = (ClampMin = "0.0"))
 	float UnwatchedDelaySeconds = 1.5f;
@@ -163,11 +194,18 @@ protected:
 	UPROPERTY(ReplicatedUsing = OnRep_SkillCheckState, BlueprintReadOnly, Category = "ScrubbyBoo|AI|Puppet")
 	FScrubbyTugSkillCheckState SkillCheckState;
 
+	/** True while the Puppet is executing its strike animation (after a failed QTE or in non-QTE direct attack mode). */
+	UPROPERTY(ReplicatedUsing = OnRep_PlayingAttackStrike, BlueprintReadOnly, Category = "ScrubbyBoo|AI|Puppet")
+	bool bPlayingAttackStrike = false;
+
 	UFUNCTION()
 	void OnRep_PuppetPhase(EScrubbyPuppetPhase OldPhase);
 
 	UFUNCTION()
 	void OnRep_SkillCheckState();
+
+	UFUNCTION()
+	void OnRep_PlayingAttackStrike();
 
 	UFUNCTION(NetMulticast, Unreliable)
 	void Multicast_OnTugResolved(APawn* TargetPawn, bool bPlayerWon);
@@ -178,8 +216,13 @@ private:
 	void SyncGhostStateToPuppetPhase(AScrubbyGhostCharacter* Ghost, EScrubbyPuppetPhase Phase) const;
 	APawn* FindBestToolHolderTarget() const;
 	void StartTugOfWar(APawn* TargetPawn);
+	void StartDirectAttack(APawn* TargetPawn);
 	void ResolveTugOfWar(bool bPlayerWon, bool bApplyLossPenalty);
 	bool IsSoloSession() const;
+	void UpdateLocalPlayerQTELock();
+	void ReleaseLocalPlayerQTELock();
+	void DrawDebugQTEOnScreen() const;
+	void SetPlayingAttackStrikeOnServer(bool bNewPlaying);
 
 	FTimerHandle LogicTimerHandle;
 	double UnwatchedStartTime = -1.0;
@@ -189,4 +232,7 @@ private:
 	TWeakObjectPtr<APawn> ActiveTugTarget;
 	TWeakObjectPtr<AActor> LastMoveTarget;
 	FVector LastMoveTargetLocation = FVector::ZeroVector;
+	TWeakObjectPtr<APlayerController> LockedLocalPC;
+	bool bLocalInputLocked = false;
+	bool bWatchedDuringReach = false;
 };

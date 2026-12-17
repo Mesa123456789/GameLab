@@ -89,11 +89,6 @@ void AScrubbyPushSpellBase::ExecuteVoiceSpell_Implementation(const FVoiceSpellCa
 		EffectiveRangeCm = MediumPushRangeCm;
 		bIsGrandAria = false;
 	}
-	else if (InContext.LinePowerMultiplier > 0.0f)
-	{
-		EffectiveRangeCm = FMath::Clamp(ShortPushRangeCm * InContext.LinePowerMultiplier, ShortPushRangeCm, GrandPushRangeCm);
-		bIsGrandAria = (InContext.CleanLinesCompleted >= GrandPushMinCleanLines);
-	}
 	else
 	{
 		EffectiveRangeCm = ComputePushRangeFromSyllables(EffectiveSyllables);

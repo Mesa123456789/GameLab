@@ -237,6 +237,13 @@ private:
 	void BindOwnerRagdollDelegate();
 	void UnbindOwnerRagdollDelegate();
 
+	UFUNCTION()
+	void HandleOwnerSoulDetachedChanged(bool bNewSoulDetached);
+
+	void BindOwnerSoulDetachedDelegate();
+	void UnbindOwnerSoulDetachedDelegate();
+	bool bSoulDetachedDelegateBound = false;
+
 	// Enhanced Input callbacks
 	void HandleMoveTriggered(const FInputActionValue& Value);
 	void HandleLookTriggered(const FInputActionValue& Value);
@@ -290,6 +297,7 @@ private:
 	bool bIsGrabbingLeft = false;
 	bool bIsGrabbingRight = false;
 	bool bIsUsingTool = false;
+	bool bUsingToolForRevival = false;
 	bool bIsPushToTalkActive = false;
 	bool bIsVoiceCasting = false;
 

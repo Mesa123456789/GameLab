@@ -13,7 +13,9 @@
 #include "InputActionValue.h"
 #include "InputMappingContext.h"
 #include "Systems/Input/ScrubbyInputConfigDataAsset.h"
+#include "Systems/Player/ScrubbyDurabilityComponent.h"
 #include "Systems/Player/ScrubbyPlayerBase.h"
+#include "Systems/Revival/ScrubbyRevivalComponent.h"
 #include "Systems/Settings/ScrubbySettingsSubsystem.h"
 #include "Systems/Settings/ScrubbySettingsTypes.h"
 #include "Systems/VoiceCasting/Gameplay/VoiceCastingComponent.h"
@@ -72,6 +74,7 @@ void UScrubbyInputComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	}
 
 	UnbindOwnerRagdollDelegate();
+	UnbindOwnerSoulDetachedDelegate();
 	ReleaseTransientHoldStates();
 	RemoveAllConfiguredMappingContexts();
 
@@ -148,6 +151,7 @@ bool UScrubbyInputComponent::InitializePlayerInput()
 	}
 
 	BindOwnerRagdollDelegate();
+	BindOwnerSoulDetachedDelegate();
 	RegisterAllContextsWithUserSettings(InputSubsystem);
 	ApplyActiveMappingContexts();
 	return true;
@@ -320,13 +324,6 @@ void UScrubbyInputComponent::ApplyActiveMappingContexts()
 		if (InputConfig->SpiritMappingContext)
 		{
 			InputSubsystem->AddMappingContext(InputConfig->SpiritMappingContext, InputConfig->SpiritMappingPriority);
-		}
-		for (const TObjectPtr<UInputMappingContext>& ExtraContext : InputConfig->AdditionalDefaultContexts)
-		{
-			if (ExtraContext)
-			{
-				InputSubsystem->AddMappingContext(ExtraContext.Get(), InputConfig->AdditionalDefaultPriority);
-			}
 		}
 		break;
 
@@ -503,11 +500,73 @@ void UScrubbyInputComponent::HandleOwnerRagdollChanged(bool bNewRagdolled)
 	ResetToggleStates();
 }
 
+void UScrubbyInputComponent::BindOwnerSoulDetachedDelegate()
+{
+	if (bSoulDetachedDelegateBound)
+	{
+		return;
+	}
+
+	const APawn* OwnerPawn = GetOwnerPawn();
+	UScrubbyDurabilityComponent* DurabilityComp = OwnerPawn ? OwnerPawn->FindComponentByClass<UScrubbyDurabilityComponent>() : nullptr;
+	if (!DurabilityComp)
+	{
+		return;
+	}
+
+	DurabilityComp->OnSoulDetachedChanged.AddUniqueDynamic(this, &UScrubbyInputComponent::HandleOwnerSoulDetachedChanged);
+	bSoulDetachedDelegateBound = true;
+
+	if (DurabilityComp->IsSoulDetached())
+	{
+		HandleOwnerSoulDetachedChanged(true);
+	}
+}
+
+void UScrubbyInputComponent::UnbindOwnerSoulDetachedDelegate()
+{
+	if (!bSoulDetachedDelegateBound)
+	{
+		return;
+	}
+
+	if (const APawn* OwnerPawn = GetOwnerPawn())
+	{
+		if (UScrubbyDurabilityComponent* DurabilityComp = OwnerPawn->FindComponentByClass<UScrubbyDurabilityComponent>())
+		{
+			DurabilityComp->OnSoulDetachedChanged.RemoveDynamic(this, &UScrubbyInputComponent::HandleOwnerSoulDetachedChanged);
+		}
+	}
+	bSoulDetachedDelegateBound = false;
+}
+
+void UScrubbyInputComponent::HandleOwnerSoulDetachedChanged(bool bNewSoulDetached)
+{
+	if (!IsLocallyControlledPawn())
+	{
+		return;
+	}
+
+	if (bNewSoulDetached)
+	{
+		ReleaseTransientHoldStates();
+		SetInputContextMode(EScrubbyInputContextMode::Spirit);
+	}
+	else
+	{
+		SetInputContextMode(EScrubbyInputContextMode::Gameplay);
+	}
+}
+
 void UScrubbyInputComponent::ReleaseTransientHoldStates()
 {
 	HandleHoldActionState(bIsJumping, false, OnJumpChanged);
 	HandleHoldActionState(bIsGrabbingLeft, false, OnGrabLeftChanged);
 	HandleHoldActionState(bIsGrabbingRight, false, OnGrabRightChanged);
+	if (bUsingToolForRevival)
+	{
+		HandleUseToolReleased(FInputActionValue());
+	}
 	HandleHoldActionState(bIsUsingTool, false, OnUseToolChanged);
 
 	if (bIsPushToTalkActive)
@@ -601,11 +660,39 @@ void UScrubbyInputComponent::HandleGrabRightReleased(const FInputActionValue& Va
 
 void UScrubbyInputComponent::HandleUseToolStarted(const FInputActionValue& Value)
 {
+	if (bAutoRouteToCppSystems)
+	{
+		if (AActor* Owner = GetOwner())
+		{
+			if (UScrubbyRevivalComponent* RevivalComp = Owner->FindComponentByClass<UScrubbyRevivalComponent>())
+			{
+				if (RevivalComp->TryBeginVoiceRevivalFromUseTool())
+				{
+					bUsingToolForRevival = true;
+					return;
+				}
+			}
+		}
+	}
+
 	HandleHoldActionState(bIsUsingTool, true, OnUseToolChanged);
 }
 
 void UScrubbyInputComponent::HandleUseToolReleased(const FInputActionValue& Value)
 {
+	if (bUsingToolForRevival)
+	{
+		bUsingToolForRevival = false;
+		if (AActor* Owner = GetOwner())
+		{
+			if (UScrubbyRevivalComponent* RevivalComp = Owner->FindComponentByClass<UScrubbyRevivalComponent>())
+			{
+				RevivalComp->EndVoiceRevivalFromUseTool();
+			}
+		}
+		return;
+	}
+
 	HandleHoldActionState(bIsUsingTool, false, OnUseToolChanged);
 }
 

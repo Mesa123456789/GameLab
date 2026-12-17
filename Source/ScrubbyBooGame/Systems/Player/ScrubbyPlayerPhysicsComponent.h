@@ -83,6 +83,10 @@ protected:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|PlayerPhysics")
 	FName HeadBoneName = FName(TEXT("head"));
 
+	/** Root spine bone below which all simulating non-arm upper-body bones are automatically driven (covers extra spine/neck/hat bones). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|PlayerPhysics")
+	FName SpineRootBoneName = FName(TEXT("spine_01"));
+
 	/** Runtime head mass override (kg) applied on all machines so PhysicsAsset's default heavy head never crushes the spine. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|PlayerPhysics", meta = (ClampMin = "0.5", ClampMax = "50.0"))
 	float HeadMassKg = 6.0f;
@@ -139,9 +143,9 @@ protected:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|PlayerPhysics", meta = (ClampMin = "0.5", ClampMax = "40.0"))
 	float ReleaseToFlopSpeed = 10.0f;
 
-	/** Physics blend weight when standing still (0.22 keeps a subtle breathing wobble while staying upright). */
+	/** Physics blend weight when standing still (0.10 keeps a subtle breathing wobble while staying upright). */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|PlayerPhysics", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-	float IdleUpperBodyPhysicsWeight = 0.22f;
+	float IdleUpperBodyPhysicsWeight = 0.10f;
 
 	/** Physics blend weight when moving, falling, or spinning fast (0.90 gives medium R.E.P.O.-style flop). */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|PlayerPhysics", meta = (ClampMin = "0.0", ClampMax = "1.0"))
@@ -240,6 +244,8 @@ private:
 	void UpdateHeadLook(ACharacter* OwnerChar, USkeletalMeshComponent* Mesh, float DeltaTime, float YawRateDegPerSec);
 	void UpdateDynamicUpperBodyPhysics(ACharacter* OwnerChar, USkeletalMeshComponent* Mesh, float DeltaTime, float YawRateDegPerSec);
 	void ApplySpikeDamping(USkeletalMeshComponent* Mesh) const;
+	bool IsBoneInArmChain(const USkeletalMeshComponent* Mesh, const FName& BoneName, bool& OutIsLeftArm) const;
+	int32 CountSimulatingBones(const USkeletalMeshComponent* Mesh) const;
 
 	TWeakObjectPtr<UPhysicalAnimationComponent> CachedPhysicalAnimComp;
 	TWeakObjectPtr<UScrubbyGrabSyncComponent> CachedGrabSyncComp;
@@ -254,11 +260,12 @@ private:
 	FRotator SmoothedHeadLookRotation = FRotator::ZeroRotator;
 
 	float CurrentFlopAlpha = 0.0f;
-	float CurrentUpperBodyPhysicsWeight = 0.22f;
+	float CurrentUpperBodyPhysicsWeight = 0.10f;
 	float SpikeDampRemaining = 0.0f;
 	float BonkFlopRemaining = 0.0f;
 	bool bFullRagdollActive = false;
 
+	int32 LastSimulatingBodyCount = -1;
 	float LastAppliedFlopAlpha = -1.0f;
 	float LastAppliedUpperBodyWeight = -1.0f;
 	float LastAppliedArmWeight = -1.0f;

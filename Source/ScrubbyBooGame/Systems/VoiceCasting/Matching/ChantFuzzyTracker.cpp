@@ -41,7 +41,11 @@ float FChantFuzzyTracker::GetAccuracyRatio() const
 	return static_cast<float>(MatchedCount) / static_cast<float>(Tokens.Num());
 }
 
-void FChantFuzzyTracker::ProcessTranscript(const FString& RawTranscript, bool bIsFinal, TArray<FVoiceChantTrackerEvent>& OutEvents)
+void FChantFuzzyTracker::ProcessTranscript(
+	const FString& RawTranscript,
+	bool bIsFinal,
+	TArray<FVoiceChantTrackerEvent>& OutEvents,
+	int32 MaxActiveTokenIndexExclusive)
 {
 	if (Tokens.Num() == 0 || bIsTerminated)
 	{
@@ -50,13 +54,13 @@ void FChantFuzzyTracker::ProcessTranscript(const FString& RawTranscript, bool bI
 
 	if (!bIsFinal)
 	{
-		ProcessTranscriptInternal(RawTranscript, false, OutEvents);
+		ProcessTranscriptInternal(RawTranscript, false, OutEvents, MaxActiveTokenIndexExclusive);
 		return;
 	}
 
-	const bool bHadPriorPartialProgress = (CommittedTargetIdx > 0);
+	const bool bHadPriorPartialProgress = (CommittedTargetIdx > 0 || MatchedCount > 0);
 	TArray<FVoiceChantTrackerEvent> IncrementalEvents;
-	ProcessTranscriptInternal(RawTranscript, true, IncrementalEvents);
+	ProcessTranscriptInternal(RawTranscript, true, IncrementalEvents, INDEX_NONE);
 
 	// Hybrid recovery: if earlier noisy partials left us short of a clean full match,
 	// re-score the authoritative FINAL transcript cleanly from token 0 and adopt it if better.
@@ -79,7 +83,7 @@ void FChantFuzzyTracker::ProcessTranscript(const FString& RawTranscript, bool bI
 		}
 
 		TArray<FVoiceChantTrackerEvent> CleanEvents;
-		CleanTracker.ProcessTranscriptInternal(RawTranscript, true, CleanEvents);
+		CleanTracker.ProcessTranscriptInternal(RawTranscript, true, CleanEvents, INDEX_NONE);
 
 		const bool bCleanBetter =
 			(CleanTracker.bSucceeded && !bSucceeded) ||
@@ -98,7 +102,11 @@ void FChantFuzzyTracker::ProcessTranscript(const FString& RawTranscript, bool bI
 	OutEvents.Append(MoveTemp(IncrementalEvents));
 }
 
-void FChantFuzzyTracker::ProcessTranscriptInternal(const FString& RawTranscript, bool bIsFinal, TArray<FVoiceChantTrackerEvent>& OutEvents)
+void FChantFuzzyTracker::ProcessTranscriptInternal(
+	const FString& RawTranscript,
+	bool bIsFinal,
+	TArray<FVoiceChantTrackerEvent>& OutEvents,
+	int32 MaxActiveTokenIndexExclusive)
 {
 	if (Tokens.Num() == 0 || bIsTerminated)
 	{
@@ -153,12 +161,23 @@ void FChantFuzzyTracker::ProcessTranscriptInternal(const FString& RawTranscript,
 
 	while (CommittedTargetIdx < Tokens.Num() && !bIsTerminated)
 	{
+		if (Tokens[CommittedTargetIdx].State == EVoiceTokenState::Correct)
+		{
+			++CommittedTargetIdx;
+			continue;
+		}
+
 		FVoiceChantToken& CurrentTarget = Tokens[CommittedTargetIdx];
 		const float TargetThreshold = GetEffectiveThreshold(CurrentTarget.ScriptKind);
 		const FCandidateMatch PrimaryMatch = FindBestMatchForToken(CurrentTarget, WordSpans, AllClusters, ConsumedClusterIdx);
 
 		if (PrimaryMatch.Similarity >= TargetThreshold)
 		{
+			if (CurrentTarget.State == EVoiceTokenState::Wrong)
+			{
+				FailureCount = FMath::Max(0, FailureCount - 1);
+			}
+
 			CurrentTarget.State = EVoiceTokenState::Correct;
 			CurrentTarget.MatchedSimilarity = PrimaryMatch.Similarity;
 			CurrentTarget.MatchedSpokenSnippet = PrimaryMatch.SpokenSnippet;
@@ -183,16 +202,21 @@ void FChantFuzzyTracker::ProcessTranscriptInternal(const FString& RawTranscript,
 		}
 
 		// Apply lookahead skipping on FINAL transcripts, and high-confidence lookahead on PARTIAL transcripts
-		// (only when lookahead + following token both match cleanly, so long multi-line chants never freeze).
+		// (only when lookahead + following token both match cleanly, scoped within active line on partials).
 		{
 			int32 FoundLookaheadIdx = INDEX_NONE;
 			FCandidateMatch LookaheadMatch;
-			const int32 MaxLookIdx = FMath::Min(Tokens.Num() - 1, CommittedTargetIdx + Config.LookaheadTokens);
+			const int32 EffectiveLookahead = FMath::Max(Config.LookaheadTokens, 6);
+			int32 MaxLookIdx = FMath::Min(Tokens.Num() - 1, CommittedTargetIdx + EffectiveLookahead);
+			if (!bIsFinal && MaxActiveTokenIndexExclusive != INDEX_NONE)
+			{
+				MaxLookIdx = FMath::Min(MaxLookIdx, MaxActiveTokenIndexExclusive - 1);
+			}
 
 			for (int32 LookIdx = CommittedTargetIdx + 1; LookIdx <= MaxLookIdx; ++LookIdx)
 			{
 				const float LookThreshold = GetEffectiveThreshold(Tokens[LookIdx].ScriptKind);
-				const float MinPartialLookSim = FMath::Max(LookThreshold, 0.76f);
+				const float MinPartialLookSim = FMath::Max(LookThreshold, (Tokens[LookIdx].ScriptKind == EVoiceScriptKind::Thai) ? 0.65f : 0.74f);
 				const FCandidateMatch Candidate = FindBestMatchForToken(Tokens[LookIdx], WordSpans, AllClusters, ConsumedClusterIdx);
 				if (bIsFinal)
 				{
@@ -222,6 +246,11 @@ void FChantFuzzyTracker::ProcessTranscriptInternal(const FString& RawTranscript,
 				for (int32 SkipIdx = CommittedTargetIdx; SkipIdx < FoundLookaheadIdx; ++SkipIdx)
 				{
 					FVoiceChantToken& Skipped = Tokens[SkipIdx];
+					if (Skipped.State == EVoiceTokenState::Correct || Skipped.State == EVoiceTokenState::Wrong)
+					{
+						continue;
+					}
+
 					Skipped.State = EVoiceTokenState::Wrong;
 					Skipped.MatchedSimilarity = PrimaryMatch.Similarity;
 					Skipped.MatchedSpokenSnippet = PrimaryMatch.SpokenSnippet;
@@ -245,7 +274,7 @@ void FChantFuzzyTracker::ProcessTranscriptInternal(const FString& RawTranscript,
 					FailEvent.TotalFailures = FailureCount;
 					OutEvents.Add(MoveTemp(FailEvent));
 
-					if (bIsFinal && FailureCount > Config.MaxAllowedMistakes)
+					if (bIsFinal && Config.bFizzleOnMaxMistakes && FailureCount > Config.MaxAllowedMistakes)
 					{
 						FinalizeResolution(true, OutEvents);
 						return;
@@ -253,24 +282,33 @@ void FChantFuzzyTracker::ProcessTranscriptInternal(const FString& RawTranscript,
 				}
 
 				FVoiceChantToken& MatchedLookToken = Tokens[FoundLookaheadIdx];
+				const bool bWasAlreadyCorrect = (MatchedLookToken.State == EVoiceTokenState::Correct);
+				if (MatchedLookToken.State == EVoiceTokenState::Wrong)
+				{
+					FailureCount = FMath::Max(0, FailureCount - 1);
+				}
+
 				MatchedLookToken.State = EVoiceTokenState::Correct;
 				MatchedLookToken.MatchedSimilarity = LookaheadMatch.Similarity;
 				MatchedLookToken.MatchedSpokenSnippet = LookaheadMatch.SpokenSnippet;
 
 				ConsumedClusterIdx = FMath::Max(ConsumedClusterIdx, LookaheadMatch.EndClusterIdx);
-				++MatchedCount;
-				ApplyMatchedPowerBonus(MatchedLookToken, LookaheadMatch.Similarity);
+				if (!bWasAlreadyCorrect)
+				{
+					++MatchedCount;
+					ApplyMatchedPowerBonus(MatchedLookToken, LookaheadMatch.Similarity);
 
-				FVoiceChantTrackerEvent MatchEvent;
-				MatchEvent.EventType = EVoiceChantEventType::WordMatched;
-				MatchEvent.TokenIndex = FoundLookaheadIdx;
-				MatchEvent.TokenText = MatchedLookToken.DisplayText;
-				MatchEvent.SpokenSnippet = LookaheadMatch.SpokenSnippet;
-				MatchEvent.Similarity = LookaheadMatch.Similarity;
-				MatchEvent.CurrentSpellPower = FMath::Clamp(CurrentSpellPower, Config.MinSpellPower, Config.MaxSpellPower);
-				MatchEvent.AccuracyRatio = GetAccuracyRatio();
-				MatchEvent.TotalFailures = FailureCount;
-				OutEvents.Add(MoveTemp(MatchEvent));
+					FVoiceChantTrackerEvent MatchEvent;
+					MatchEvent.EventType = EVoiceChantEventType::WordMatched;
+					MatchEvent.TokenIndex = FoundLookaheadIdx;
+					MatchEvent.TokenText = MatchedLookToken.DisplayText;
+					MatchEvent.SpokenSnippet = LookaheadMatch.SpokenSnippet;
+					MatchEvent.Similarity = LookaheadMatch.Similarity;
+					MatchEvent.CurrentSpellPower = FMath::Clamp(CurrentSpellPower, Config.MinSpellPower, Config.MaxSpellPower);
+					MatchEvent.AccuracyRatio = GetAccuracyRatio();
+					MatchEvent.TotalFailures = FailureCount;
+					OutEvents.Add(MoveTemp(MatchEvent));
+				}
 
 				CommittedTargetIdx = FoundLookaheadIdx + 1;
 				continue;
@@ -313,7 +351,16 @@ void FChantFuzzyTracker::ProcessTranscriptInternal(const FString& RawTranscript,
 		break;
 	}
 
-	const bool bWouldSucceedNow = (FailureCount <= Config.MaxAllowedMistakes) && (GetAccuracyRatio() >= Config.MinCompletionRatio);
+	if (Config.bEnableOrderIndependentPartialMatch && !bIsTerminated && AllClusters.Num() > 0)
+	{
+		ApplyUnorderedPartialMatches(WordSpans, AllClusters, OutEvents, bIsFinal ? INDEX_NONE : MaxActiveTokenIndexExclusive);
+	}
+
+	const bool bMistakeBudgetOk = !Config.bFizzleOnMaxMistakes || (FailureCount <= Config.MaxAllowedMistakes);
+	const int32 RequiredKeywords = FMath::Min(FMath::Max(1, Config.MinKeywordsToPartialCast), FMath::Max(1, Tokens.Num()));
+	const bool bWouldSucceedNow = bMistakeBudgetOk
+		&& (MatchedCount > 0)
+		&& ((GetAccuracyRatio() >= Config.MinCompletionRatio) || (MatchedCount >= RequiredKeywords && Tokens.Num() <= 4));
 	if (!bIsTerminated && CommittedTargetIdx >= Tokens.Num() && (bIsFinal || bWouldSucceedNow))
 	{
 		FinalizeResolution(false, OutEvents);
@@ -325,10 +372,14 @@ void FChantFuzzyTracker::ProcessTranscriptInternal(const FString& RawTranscript,
 			return;
 		}
 
-		// Final flush: mark remaining unmatched tokens Wrong.
+		// Final flush: mark remaining unmatched tokens Wrong (preserve out-of-order matches).
 		for (int32 RemIdx = CommittedTargetIdx; RemIdx < Tokens.Num(); ++RemIdx)
 		{
 			FVoiceChantToken& Remaining = Tokens[RemIdx];
+			if (Remaining.State == EVoiceTokenState::Correct)
+			{
+				continue;
+			}
 			Remaining.State = EVoiceTokenState::Wrong;
 			++FailureCount;
 			CurrentSpellPower -= Config.FizzlePowerPenalty;
@@ -524,7 +575,14 @@ float FChantFuzzyTracker::ScoreTokenAgainstText(const FVoiceChantToken& Target, 
 
 float FChantFuzzyTracker::GetEffectiveThreshold(EVoiceScriptKind ScriptKind) const
 {
-	if (ScriptKind == EVoiceScriptKind::Thai || ScriptKind == EVoiceScriptKind::Japanese)
+	if (ScriptKind == EVoiceScriptKind::Thai)
+	{
+		return (Config.MatchSimilarityThreshold <= 0.80f)
+			? FMath::Clamp(Config.MatchSimilarityThreshold - 0.17f, 0.50f, 0.62f)
+			: Config.MatchSimilarityThreshold;
+	}
+
+	if (ScriptKind == EVoiceScriptKind::Japanese)
 	{
 		return (Config.MatchSimilarityThreshold <= 0.80f)
 			? FMath::Clamp(Config.MatchSimilarityThreshold - 0.05f, 0.55f, 0.70f)
@@ -672,6 +730,56 @@ bool FChantFuzzyTracker::TryWholePhraseRescue(const FString& NormTranscript, TAr
 	return true;
 }
 
+void FChantFuzzyTracker::ApplyUnorderedPartialMatches(
+	const TArray<FSpokenWordSpan>& WordSpans,
+	const TArray<FString>& AllClusters,
+	TArray<FVoiceChantTrackerEvent>& OutEvents,
+	int32 MaxTokenExclusive)
+{
+	const int32 TokenLimit = (MaxTokenExclusive != INDEX_NONE) ? FMath::Min(MaxTokenExclusive, Tokens.Num()) : Tokens.Num();
+	for (int32 Idx = 0; Idx < TokenLimit; ++Idx)
+	{
+		FVoiceChantToken& Tok = Tokens[Idx];
+		if (Tok.State == EVoiceTokenState::Correct)
+		{
+			continue;
+		}
+
+		const float Threshold = GetEffectiveThreshold(Tok.ScriptKind);
+		const FCandidateMatch Match = FindBestMatchForToken(Tok, WordSpans, AllClusters, 0);
+		if (Match.Similarity >= Threshold)
+		{
+			if (Tok.State == EVoiceTokenState::Wrong)
+			{
+				FailureCount = FMath::Max(0, FailureCount - 1);
+			}
+
+			Tok.State = EVoiceTokenState::Correct;
+			Tok.MatchedSimilarity = Match.Similarity;
+			Tok.MatchedSpokenSnippet = Match.SpokenSnippet;
+
+			++MatchedCount;
+			ApplyMatchedPowerBonus(Tok, Match.Similarity);
+
+			FVoiceChantTrackerEvent MatchEvent;
+			MatchEvent.EventType = EVoiceChantEventType::WordMatched;
+			MatchEvent.TokenIndex = Idx;
+			MatchEvent.TokenText = Tok.DisplayText;
+			MatchEvent.SpokenSnippet = Match.SpokenSnippet;
+			MatchEvent.Similarity = Match.Similarity;
+			MatchEvent.CurrentSpellPower = FMath::Clamp(CurrentSpellPower, Config.MinSpellPower, Config.MaxSpellPower);
+			MatchEvent.AccuracyRatio = GetAccuracyRatio();
+			MatchEvent.TotalFailures = FailureCount;
+			OutEvents.Add(MoveTemp(MatchEvent));
+		}
+	}
+
+	while (CommittedTargetIdx < Tokens.Num() && Tokens[CommittedTargetIdx].State == EVoiceTokenState::Correct)
+	{
+		++CommittedTargetIdx;
+	}
+}
+
 void FChantFuzzyTracker::ApplyMatchedPowerBonus(const FVoiceChantToken& Token, float Similarity)
 {
 	const int32 GraphemeCount = FVoiceTextNormalizer::SplitGraphemeClusters(Token.NormalizedText).Num();
@@ -698,9 +806,12 @@ void FChantFuzzyTracker::FinalizeResolution(bool bForceFizzle, TArray<FVoiceChan
 	CurrentSpellPower = FMath::Clamp(CurrentSpellPower, Config.MinSpellPower, Config.MaxSpellPower);
 
 	const float Accuracy = GetAccuracyRatio();
+	const bool bMistakeBudgetOk = !Config.bFizzleOnMaxMistakes || (FailureCount <= Config.MaxAllowedMistakes);
+	const int32 RequiredKeywords = FMath::Min(FMath::Max(1, Config.MinKeywordsToPartialCast), FMath::Max(1, Tokens.Num()));
 	bSucceeded = !bForceFizzle
-		&& (FailureCount <= Config.MaxAllowedMistakes)
-		&& (Accuracy >= Config.MinCompletionRatio);
+		&& bMistakeBudgetOk
+		&& (MatchedCount > 0)
+		&& ((Accuracy >= Config.MinCompletionRatio) || (MatchedCount >= RequiredKeywords && Tokens.Num() <= 4));
 
 	FVoiceChantTrackerEvent TerminalEvent;
 	TerminalEvent.EventType = bSucceeded ? EVoiceChantEventType::ChantCompleted : EVoiceChantEventType::ChantFizzled;

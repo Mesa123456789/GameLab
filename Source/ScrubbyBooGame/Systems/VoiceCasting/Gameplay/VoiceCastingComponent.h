@@ -26,9 +26,13 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_FourParams(FOnVoiceCosmeticChantResolutionDel
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_FourParams(FOnVoiceCalibrationCompletedDelegate, FName, SpellId, bool, bSuccess, const FString&, OriginalText, const FString&, CapturedReadingAlias);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnVoiceChantFeedbackChangedDelegate, EVoiceChantFeedbackReason, FeedbackReason);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_FiveParams(FOnVoiceChantLineChangedDelegate, int32, CurrentLineIndex, int32, TotalLines, const FString&, CurrentLineText, const FString&, NextLineText, int32, CurrentTier);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FOnVoiceChantDialogueLinesUpdatedDelegate, const TArray<FVoiceChantDialogueLine>&, DialogueLines, int32, ActiveLineIndex, int32, CurrentTier);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnVoiceActiveLineTokensUpdatedDelegate, int32, CurrentLineIndex, const TArray<FVoiceChantToken>&, ActiveLineTokens);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FOnVoiceLiveSpeechActivityDelegate, float, MicLevelNormalized, bool, bIsSpeaking, float, EstimatedLineSpeechAlpha);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnVoiceEquippedSpellsChangedDelegate, const TArray<FName>&, EquippedSpellIds, int32, ActiveSlotIndex);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FOnVoiceActiveSpellChangedDelegate, int32, ActiveSlotIndex, FName, ActiveSpellId, UVoiceSpellDefinitionDataAsset*, SpellDefinition);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnCustomIncantationRejected, FName, SpellId, const FText&, ErrorReason);
+DECLARE_MULTICAST_DELEGATE_TwoParams(FOnVoiceServerChantResolvedNative, FName /*SpellId*/, bool /*bSucceeded*/);
 
 /**
  * Modular, server-authoritative multiplayer voice-spellcasting component.
@@ -103,9 +107,17 @@ public:
 	UPROPERTY(BlueprintAssignable, Category = "ScrubbyBoo|VoiceCasting")
 	FOnVoiceChantLineChangedDelegate OnChantLineChanged;
 
+	/** Fires on owning client with all dialogue lines (tagged Completed/Active/Upcoming) when chanting starts, switches line, or ends. */
+	UPROPERTY(BlueprintAssignable, Category = "ScrubbyBoo|VoiceCasting")
+	FOnVoiceChantDialogueLinesUpdatedDelegate OnChantDialogueLinesUpdated;
+
 	/** Fires on owning client whenever the active teleprompter line or any word state on that line changes (Pending/InProgress/Correct/Wrong). */
 	UPROPERTY(BlueprintAssignable, Category = "ScrubbyBoo|VoiceCasting")
 	FOnVoiceActiveLineTokensUpdatedDelegate OnActiveLineTokensUpdated;
+
+	/** Fires at ~20 Hz on the owning client while chanting (Layer 1 instant mic/VAD feedback for glowing runes, HUD pulse, and casting hum). */
+	UPROPERTY(BlueprintAssignable, Category = "ScrubbyBoo|VoiceCasting")
+	FOnVoiceLiveSpeechActivityDelegate OnLiveChantSpeechActivity;
 
 	/** Fires on Server and Clients whenever the player's equipped skill loadout changes. */
 	UPROPERTY(BlueprintAssignable, Category = "ScrubbyBoo|VoiceCasting")
@@ -114,6 +126,21 @@ public:
 	/** Fires on Server and Clients whenever the currently selected active skill slot changes. */
 	UPROPERTY(BlueprintAssignable, Category = "ScrubbyBoo|VoiceCasting")
 	FOnVoiceActiveSpellChangedDelegate OnActiveSpellChanged;
+
+	/** Fires on owning client when a custom incantation fails minimum-length or anti-spam validation. */
+	UPROPERTY(BlueprintAssignable, Category = "ScrubbyBoo|VoiceCasting")
+	FOnCustomIncantationRejected OnCustomIncantationRejected;
+
+	/** Native server-only notification fired after a chant resolves (before Cleanup), used by held-item rituals. */
+	FOnVoiceServerChantResolvedNative OnServerChantResolved;
+
+	/** Registers an item-provided temporary spell definition (not shown in combat SpellLibrary/slots). */
+	UFUNCTION(BlueprintCallable, Category = "ScrubbyBoo|VoiceCasting")
+	void RegisterAuxiliarySpellDefinition(UVoiceSpellDefinitionDataAsset* SpellDef);
+
+	/** Server-only interruption cancelling an active chant as fizzled (auto-stops the client's mic via replication). */
+	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "ScrubbyBoo|VoiceCasting")
+	void ServerInterruptActiveChant();
 
 	/** Convenience cast entry: begins chanting whichever skill is currently selected in ActiveEquippedSlotIndex. */
 	UFUNCTION(BlueprintCallable, Category = "ScrubbyBoo|VoiceCasting")
@@ -292,6 +319,22 @@ public:
 	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|VoiceCasting")
 	static int32 EstimateSyllableCount(const FString& Text, FName LanguageCode = NAME_None);
 
+	/** Validates a custom incantation against minimum-character and anti-spam rules and predicts its chant-length power/tier. */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|VoiceCasting")
+	FVoiceIncantationValidationResult ValidateCustomIncantation(
+		FName SpellId,
+		const FString& CustomText,
+		FName LanguageCodeOverride = NAME_None,
+		const FString& ReadingHint = TEXT("")) const;
+
+	/** Computes spell power multiplier from validated unique-token syllables (clamped to [MinPower, MaxPower]). */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|VoiceCasting")
+	static float ComputeSpellPowerFromSyllables(int32 ValidatedSyllables, float BasePower = 1.0f, float MinPower = 0.25f, float MaxPower = 3.0f);
+
+	/** Computes Push/Spell power tier index from validated syllable count (1=Short 2-4, 2=Medium 5-8, 3=Long 9-19, 4=Grand Aria 20+). */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|VoiceCasting")
+	static int32 ComputePowerTierFromSyllables(int32 ValidatedSyllables);
+
 	/** Splits a multi-line incantation into clean trimmed lines (for Spellbook & teleprompter UI). */
 	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|VoiceCasting")
 	static TArray<FString> SplitIncantationIntoLines(const FString& IncantationText);
@@ -315,6 +358,14 @@ public:
 	/** Returns the default teleprompter UI color for a token state (White=Pending, Yellow=InProgress, Green=Correct, Red=Wrong). */
 	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|VoiceCasting")
 	static FLinearColor GetTokenStateColor(EVoiceTokenState State);
+
+	/** Returns all lines of the currently active chant with Completed/Active/Upcoming states for full-dialogue UI. */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|VoiceCasting")
+	TArray<FVoiceChantDialogueLine> GetActiveChantDialogueLines() const;
+
+	/** Returns the Clean Spotlight UI color for a full-dialogue line state (Completed/Active/Upcoming). */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|VoiceCasting")
+	static FLinearColor GetDialogueLineStateColor(EVoiceChantLineState State);
 
 	/** Returns current Push Spell tier reached so far during an active chant (0 if <2 syllables, 1=1-2 clean lines, 2=3-4, 3=5-6, 4=7-8). */
 	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|VoiceCasting")
@@ -387,11 +438,59 @@ protected:
 
 	/** When true, words stay neutral white while speaking and reveal Green/Red only after the whole line finishes. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting")
-	bool bRevealLineColorsOnlyOnLineComplete = true;
+	bool bRevealLineColorsOnlyOnLineComplete = false;
 
 	/** Seconds to display a completed line's Green/Red word feedback before advancing to the next line. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting", meta = (ClampMin = "0.0", ClampMax = "1.5"))
-	float LineResultHoldDuration = 0.4f;
+	float LineResultHoldDuration = 0.0f;
+
+	/** When true, advances the karaoke teleprompter highlight smoothly with active VAD speech cadence while Whisper grades in the background. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting")
+	bool bEnableSpeechCadenceKaraokePacer = false;
+
+	/** Estimated seconds per spoken word used by the karaoke pacer while voice is active. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting", meta = (ClampMin = "0.15", ClampMax = "1.0"))
+	float CadenceSecondsPerWord = 0.34f;
+
+	/** Keeps active line tokens clean neutral white with zero Yellow/Red/Green distraction while Whisper grades silently in the background. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting")
+	bool bHidePerWordColorsWhileChanting = true;
+
+	/** Advances to the next line as soon as the player finishes speaking a line and pauses/breathes briefly (never auto-ending on the final line). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting")
+	bool bAdvanceLineOnBreathPause = true;
+
+	/** Minimum speech duration (seconds) required on the current line before a breath pause can trigger a line advance. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting", meta = (ClampMin = "0.15", ClampMax = "2.0"))
+	float MinLineSpeechSecondsForBreathAdvance = 0.40f;
+
+	/** Brief silence/breath duration (seconds) after speaking a line before flipping immediately to the next line. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting", meta = (ClampMin = "0.08", ClampMax = "1.0"))
+	float BreathPauseSecondsToAdvanceLine = 0.20f;
+
+	/** Normalized mic level threshold treated as active speech when tracking end-of-line breath pauses. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting", meta = (ClampMin = "0.01", ClampMax = "0.5"))
+	float BreathSpeechMicThreshold = 0.05f;
+
+	/** Advances to the next teleprompter line in real time once spoken syllables from Whisper reach the current line's syllable length (works during continuous speech without pauses). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting")
+	bool bAdvanceLineOnSyllablePace = true;
+
+	/** Fraction of the current line's syllables required from live Whisper partials before flipping to the next line. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting", meta = (ClampMin = "0.4", ClampMax = "1.2"))
+	float SyllableAdvanceCompletionRatio = 0.90f;
+
+	/** Minimum active speech duration (seconds per syllable) required before a syllable-paced line flip can occur (prevents noise bursts). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting", meta = (ClampMin = "0.08", ClampMax = "0.5"))
+	float SecondsPerSpokenSyllableMin = 0.26f;
+
+	/** Automatically casts as soon as the final line finishes (last word recognized or final-line syllables/silence completed) without waiting for key release. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting")
+	bool bAutoCastOnFinalLineComplete = true;
+
+	/** Brief silence duration (seconds) after speaking on the final line before auto-casting / flushing without waiting for key release. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting", meta = (ClampMin = "0.10", ClampMax = "1.0"))
+	float FinalLineEndSilenceSecondsToAutoCast = 0.25f;
 
 	/** Replicated live chant progress synchronized to all clients. */
 	UPROPERTY(ReplicatedUsing = OnRep_ChantState, BlueprintReadOnly, Category = "ScrubbyBoo|VoiceCasting")
@@ -478,6 +577,7 @@ private:
 	void HandleServerChantTimeout();
 	void HandleLocalFlushTimeout();
 	void HandleLineResultHoldElapsed();
+	void HandleLocalSpeechActivityTick();
 	void HandleLocalNoMicHoldComplete();
 	void HandleCalibrationTimeout();
 	void FinishCalibrationSession(bool bSuccess);
@@ -496,12 +596,17 @@ private:
 	int32 ComputeCurrentMatchedSyllables() const;
 	void UpdateLocalChantLineProgress(bool bForceBroadcast = false);
 	bool EvaluateLocalEarlyReleaseEligibility() const;
+	bool EvaluateLocalChantCompletion(bool& OutReachedFinalLine) const;
+	bool TryTriggerFinalLineAutoCast();
 	void FinishLocalChantSession(bool bSendCompletionToServer, bool bClientSucceeded);
 	void ResolveServerChant(bool bAllowSpellExecution, const FVector& RequestedOrigin, const FVector& RequestedDir);
 	void EmitServerGhostNoise(float Loudness, float MaxRange);
 	bool IsLocalStreamerSafeModeActive() const;
 	FName ResolveEffectiveLanguageCode(FName LanguageCodeOverride) const;
 	FString GetDefaultPresetDisplayText(FName SpellId, FName LanguageCode) const;
+	static float ComputeIncrementalSpokenSyllables(const FString& PrevNorm, const FString& CurrNorm, FName LanguageCode);
+	static int32 ComputeValidatedSyllablesFromTokens(const TArray<FVoiceChantToken>& Tokens, FName LanguageCode);
+	static bool HasRepeatedCharacterSpam(const FString& Text, int32 MaxConsecutiveChars);
 	static FString SanitizeIncantationText(const FString& Input);
 	static FString FormatWhisperPromptHint(const TArray<FVoiceChantToken>& Tokens, const FString& FallbackText);
 	static bool ExceedsConsecutiveDuplicateLimit(const TArray<FVoiceChantToken>& Tokens, int32 MaxConsecutive);
@@ -511,6 +616,12 @@ private:
 		const FString& LangStr,
 		TArray<FString>& OutLines,
 		TArray<int32>& OutEndTokenIndices);
+	static bool CheckPerLineCoverage(
+		const TArray<FString>& Lines,
+		const TArray<int32>& LineEndTokenIndices,
+		const TArray<FVoiceChantToken>& Tokens,
+		const TArray<uint8>* ServerFlagsOrNull,
+		float MinLineRatio);
 	static int32 EvaluateCleanLinesCompleted(
 		const TArray<FString>& Lines,
 		const TArray<int32>& LineEndTokenIndices,
@@ -543,14 +654,26 @@ private:
 	int32 LastBroadcastActiveLineTokensIndex = INDEX_NONE;
 	TArray<EVoiceTokenState> LastBroadcastActiveLineStates;
 	float LocalPeakMicNormalized = 0.0f;
+	double LocalChantStartTime = 0.0;
 	double LocalNoMicHoldStartTime = 0.0;
 	float LocalNoMicHoldDuration = 2.0f;
 	TWeakObjectPtr<UVoiceRecognizerSubsystem> BoundRecognizerSubsystem;
 	FTimerHandle LocalFlushTimeoutHandle;
 	FTimerHandle LineResultHoldTimerHandle;
+	FTimerHandle LocalSpeechActivityTimerHandle;
 	FTimerHandle LocalNoMicHoldTimerHandle;
 	FTimerHandle InitialSyncTimerHandle;
 	bool bHasSyncedSavedIncantations = false;
+	bool bIsLocalVADSpeaking = false;
+	float LocalCadenceTokenFloat = 0.0f;
+	int32 LastCadenceTokenInt = 0;
+	int32 BreathAdvancedLineIndex = 0;
+	int32 SyllableAdvancedLineIndex = 0;
+	float CurrentLineSpeechSeconds = 0.0f;
+	float CurrentLineSilenceAfterSpeechSeconds = 0.0f;
+	float CurrentLineSpokenSyllables = 0.0f;
+	FString LastPartialNormalizedForDelta;
+	TArray<int32> ActiveLocalLineSyllables;
 
 	// Optional 1-take Spellbook calibration state (owning client)
 	bool bIsCalibrating = false;
@@ -570,6 +693,9 @@ private:
 	TArray<FVoiceChantToken> ServerAuthoritativeTokens;
 	TArray<FString> ServerActiveLines;
 	TArray<int32> ServerActiveLineEndTokenIndices;
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UVoiceSpellDefinitionDataAsset>> AuxiliarySpellDefinitions;
+
 	FTimerHandle ServerChantTimeoutHandle;
 	EVoiceChantPhase LastObservedPhase = EVoiceChantPhase::Idle;
 };

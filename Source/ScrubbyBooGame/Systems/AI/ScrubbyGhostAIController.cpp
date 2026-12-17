@@ -94,7 +94,7 @@ void AScrubbyGhostAIController::OnPossess(APawn* InPawn)
 		Ghost->OnGhostStateChanged.AddDynamic(this, &AScrubbyGhostAIController::HandleGhostStateChanged);
 	}
 
-	if (bUseStateTree && StateTreeAI)
+	if (bUseStateTree && StateTreeAI && (!Ghost || !Ghost->HasCustomBehaviorController()))
 	{
 		StateTreeAI->StartLogic();
 	}
@@ -190,6 +190,11 @@ bool AScrubbyGhostAIController::FindRandomRoamLocation(FVector& OutLocation) con
 	if (!Ghost || !World)
 	{
 		return false;
+	}
+
+	if (Ghost->HasTerritoryBound())
+	{
+		return Ghost->GetRandomPointInTerritory(OutLocation);
 	}
 
 	const UNavigationSystemV1* NavSys = UNavigationSystemV1::GetCurrent(World);
@@ -289,7 +294,7 @@ bool AScrubbyGhostAIController::SelectNextRoamDestination(FVector& OutLocation)
 						}
 					}
 				}
-				OutLocation = WaypointLoc;
+				OutLocation = Ghost->HasTerritoryBound() ? Ghost->ClampPointToTerritory(WaypointLoc) : WaypointLoc;
 				return true;
 			}
 		}
@@ -471,7 +476,14 @@ void AScrubbyGhostAIController::HandleTargetPerceptionUpdated(AActor* Actor, FAI
 						StopMovement();
 						SetFocus(Actor);
 						TransitionDefaultState(Ghost, EScrubbyGhostState::Chasing);
-						MoveToActor(Actor, Ghost->GetAcceptanceRadius());
+						if (Ghost->HasTerritoryBound() && !Ghost->IsPointInsideTerritory(Actor->GetActorLocation()))
+						{
+							MoveToLocation(Ghost->ClampPointToTerritory(Actor->GetActorLocation()), Ghost->GetAcceptanceRadius());
+						}
+						else
+						{
+							MoveToActor(Actor, Ghost->GetAcceptanceRadius());
+						}
 						bHasActiveMoveGoal = true;
 					}
 				}
@@ -677,7 +689,10 @@ void AScrubbyGhostAIController::TickDefaultStateMachine()
 					MoveGoalElapsedSeconds = 0.0f;
 					StuckElapsedSeconds = 0.0f;
 					LastStuckCheckLocation = Ghost->GetActorLocation();
-					const EPathFollowingRequestResult::Type MoveReq = MoveToLocation(LastKnownLocation, Ghost->GetAcceptanceRadius());
+					const FVector InvestigateDest = Ghost->HasTerritoryBound()
+						? Ghost->ClampPointToTerritory(LastKnownLocation)
+						: LastKnownLocation;
+					const EPathFollowingRequestResult::Type MoveReq = MoveToLocation(InvestigateDest, Ghost->GetAcceptanceRadius());
 					if (MoveReq == EPathFollowingRequestResult::Failed)
 					{
 						ClearLastKnownLocation();
@@ -814,6 +829,23 @@ void AScrubbyGhostAIController::TickDefaultStateMachine()
 			SetLastKnownLocation(CurrentTarget->GetActorLocation());
 			SetFocus(CurrentTarget);
 
+			if (Ghost->HasTerritoryBound() && !Ghost->IsPointInsideTerritory(CurrentTarget->GetActorLocation()))
+			{
+				const FVector EdgePoint = Ghost->ClampPointToTerritory(CurrentTarget->GetActorLocation());
+				const float EdgeStopDist = FMath::Max(Ghost->GetAcceptanceRadius(), 65.0f);
+				if (FVector::DistSquared2D(Ghost->GetActorLocation(), EdgePoint) <= FMath::Square(EdgeStopDist))
+				{
+					StopMovement();
+					bHasActiveMoveGoal = false;
+				}
+				else if (GetMoveStatus() != EPathFollowingStatus::Moving || !bHasActiveMoveGoal)
+				{
+					MoveToLocation(EdgePoint, Ghost->GetAcceptanceRadius());
+					bHasActiveMoveGoal = true;
+				}
+				return;
+			}
+
 			if (DistToTarget <= Ghost->GetJumpScareRange() && Ghost->CanJumpScareTarget(CurrentTarget))
 			{
 				StopMovement();
@@ -880,7 +912,10 @@ void AScrubbyGhostAIController::TickDefaultStateMachine()
 
 		if (!bHasActiveMoveGoal || GetMoveStatus() != EPathFollowingStatus::Moving)
 		{
-			MoveToLocation(LastKnownLocation, Ghost->GetAcceptanceRadius());
+			const FVector ChaseLostDest = Ghost->HasTerritoryBound()
+				? Ghost->ClampPointToTerritory(LastKnownLocation)
+				: LastKnownLocation;
+			MoveToLocation(ChaseLostDest, Ghost->GetAcceptanceRadius());
 			bHasActiveMoveGoal = true;
 		}
 		return;
