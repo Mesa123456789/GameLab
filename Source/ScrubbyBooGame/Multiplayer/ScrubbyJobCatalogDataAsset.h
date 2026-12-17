@@ -7,6 +7,7 @@
 #include "Systems/Director/ScrubbyChaosDirectorTypes.h"
 #include "ScrubbyJobCatalogDataAsset.generated.h"
 
+class UScrubbyMapThemeDataAsset;
 class UTexture2D;
 class UWorld;
 
@@ -37,6 +38,10 @@ struct SCRUBBYBOOGAME_API FScrubbyJobDefinition
 	/** Unreal map asset to ServerTravel into (automatically tracks map renames/moves). */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Lobby|Jobs")
 	TSoftObjectPtr<UWorld> MapAsset;
+
+	/** Optional procedural map theme DataAsset used when MapAsset is the shared procedural level. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Lobby|Jobs")
+	TSoftObjectPtr<UScrubbyMapThemeDataAsset> MapTheme;
 
 	/** Coin payout multiplier applied to BaseWinCoins upon completing this contract. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Lobby|Jobs", meta = (ClampMin = "0.1", ClampMax = "10.0"))
@@ -78,6 +83,10 @@ struct SCRUBBYBOOGAME_API FScrubbyPendingJobTransit
 
 	UPROPERTY(BlueprintReadOnly, Category = "ScrubbyBoo|Lobby|Jobs")
 	FString MapPackagePath;
+
+	/** Optional procedural theme path carried across ServerTravel for single-level theme switching. */
+	UPROPERTY(BlueprintReadOnly, Category = "ScrubbyBoo|Lobby|Jobs")
+	FSoftObjectPath MapThemePath;
 
 	UPROPERTY(BlueprintReadOnly, Category = "ScrubbyBoo|Lobby|Jobs")
 	EScrubbyMissionDifficulty Difficulty = EScrubbyMissionDifficulty::Easy;

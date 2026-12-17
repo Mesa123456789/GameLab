@@ -63,6 +63,10 @@ public:
 	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "ScrubbyBoo|Shop")
 	void ServerGrantExtractedItems(const TArray<FScrubbyOwnedItemStack>& Items);
 
+	/** Client-to-Server notification confirming this client finished building procedural map geometry for BuiltGenerationNonce. */
+	UFUNCTION(Server, Reliable, Category = "ScrubbyBoo|MapGen")
+	void Server_NotifyClientMapReady(int32 BuiltGenerationNonce);
+
 	/** Returns current durability steps [0..MaxDurability]. */
 	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|Mission")
 	int32 GetCurrentDurability() const { return CurrentDurability; }

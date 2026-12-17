@@ -12,6 +12,8 @@
 #include "ScrubbyBooGame.h"
 #include "Systems/Cleaning/ScrubbyCleaningProgressComponent.h"
 #include "Systems/Director/ScrubbyChaosDirectorSubsystem.h"
+#include "Systems/MapGen/ScrubbyMapGenerator.h"
+#include "Systems/MapGen/ScrubbyMapThemeDataAsset.h"
 #include "Systems/Mission/ScrubbyExitZoneBase.h"
 #include "Systems/Mission/ScrubbyMissionGameState.h"
 #include "Systems/Mission/ScrubbyMissionPlayerState.h"
@@ -42,6 +44,7 @@ void AScrubbyMissionGameMode::BeginPlay()
 				ActiveJobId = PendingJob.JobId;
 				ActiveJobDisplayName = PendingJob.DisplayName;
 				ActiveJobRewardMultiplier = FMath::Max(0.1f, PendingJob.RewardMultiplier);
+				ActiveMapThemePath = PendingJob.MapThemePath;
 				MissionDifficulty = PendingJob.Difficulty;
 				if (PendingJob.MatchSeed != 0)
 				{
@@ -58,7 +61,35 @@ void AScrubbyMissionGameMode::BeginPlay()
 		MatchSeed = FMath::Rand();
 	}
 
+	bool bRanProceduralMapGen = false;
+	if (UWorld* World = GetWorld())
+	{
+		for (TActorIterator<AScrubbyMapGenerator> It(World); It; ++It)
+		{
+			if (AScrubbyMapGenerator* MapGen = *It)
+			{
+				if (MapGen->ShouldAutoGenerateFromMissionGameMode())
+				{
+					UScrubbyMapThemeDataAsset* SelectedTheme = ActiveMapThemePath.IsValid()
+						? Cast<UScrubbyMapThemeDataAsset>(ActiveMapThemePath.TryLoad())
+						: nullptr;
+					MapGen->ServerGenerateMap(MatchSeed, SelectedTheme, MissionDifficulty);
+					if (MapGen->GetResolvedSeed() != 0)
+					{
+						MatchSeed = MapGen->GetResolvedSeed();
+					}
+					bRanProceduralMapGen = true;
+				}
+				break;
+			}
+		}
+	}
+
 	TryBindCleaningProgress();
+	if (bRanProceduralMapGen && BoundCleaningProgress.IsValid())
+	{
+		BoundCleaningProgress->RefreshTotalsFromWorld();
+	}
 	if (bEnablePlayerCountTaskScaling && BoundCleaningProgress.IsValid())
 	{
 		const int32 PlayerCount = GetNumPlayers();

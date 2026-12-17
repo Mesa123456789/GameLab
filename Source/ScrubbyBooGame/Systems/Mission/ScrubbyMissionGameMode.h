@@ -60,6 +60,10 @@ public:
 	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|Mission")
 	float GetActiveJobRewardMultiplier() const { return ActiveJobRewardMultiplier; }
 
+	/** Returns the resolved deterministic match seed used for MapGen, Task Scaling, and Chaos Director. */
+	UFUNCTION(BlueprintPure, Category = "ScrubbyBoo|Mission")
+	int32 GetMatchSeed() const { return MatchSeed; }
+
 protected:
 	/** Lobby map package path returned to when a mission ends. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Mission")
@@ -100,6 +104,10 @@ protected:
 	/** Payout multiplier carried from the active Job definition (1.0x when standalone). */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "ScrubbyBoo|Mission", meta = (ClampMin = "0.1"))
 	float ActiveJobRewardMultiplier = 1.0f;
+
+	/** Optional Theme DataAsset path forwarded from the Lobby Job Board for single-level theme switching. */
+	UPROPERTY(BlueprintReadOnly, Category = "ScrubbyBoo|Mission")
+	FSoftObjectPath ActiveMapThemePath;
 
 	/** When true, automatically scales registered cleaning tasks for 1-4 players using MatchSeed. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ScrubbyBoo|Mission")

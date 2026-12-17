@@ -4,8 +4,10 @@
 
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
+#include "EngineUtils.h"
 #include "GameFramework/PlayerController.h"
 #include "Net/UnrealNetwork.h"
+#include "Systems/MapGen/ScrubbyMapGenerator.h"
 #include "Systems/Progression/ScrubbyProgressionSubsystem.h"
 
 AScrubbyMissionPlayerState::AScrubbyMissionPlayerState()
@@ -122,6 +124,24 @@ void AScrubbyMissionPlayerState::ServerGrantExtractedItems(const TArray<FScrubby
 
 	ReturnedLoadoutItems = Items;
 	OnRep_ReturnedLoadoutItems();
+}
+
+void AScrubbyMissionPlayerState::Server_NotifyClientMapReady_Implementation(int32 BuiltGenerationNonce)
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+
+	for (TActorIterator<AScrubbyMapGenerator> It(World); It; ++It)
+	{
+		if (AScrubbyMapGenerator* MapGen = *It)
+		{
+			MapGen->ServerNotifyClientReady(GetPlayerId(), BuiltGenerationNonce);
+			break;
+		}
+	}
 }
 
 void AScrubbyMissionPlayerState::OnRep_Durability()

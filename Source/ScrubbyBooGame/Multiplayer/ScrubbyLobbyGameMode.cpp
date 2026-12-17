@@ -258,6 +258,7 @@ bool AScrubbyLobbyGameMode::TryStartMatch(const FString& OverrideMatchMapPath)
 			PendingJob.JobId = bHasSelectedJob ? SelectedJob.JobId : LobbyGS->GetSelectedJobId();
 			PendingJob.DisplayName = LobbyGS->GetSelectedJobDisplayName();
 			PendingJob.MapPackagePath = TargetMap;
+			PendingJob.MapThemePath = bHasSelectedJob ? SelectedJob.MapTheme.ToSoftObjectPath() : FSoftObjectPath();
 			PendingJob.Difficulty = LobbyGS->GetSelectedDifficulty();
 			PendingJob.MatchSeed = LobbyGS->GetSelectedMatchSeed();
 			PendingJob.RewardMultiplier = bHasSelectedJob ? FMath::Max(0.1f, SelectedJob.RewardMultiplier) : 1.0f;
