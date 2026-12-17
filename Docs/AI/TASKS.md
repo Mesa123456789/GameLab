@@ -8,6 +8,17 @@
 
 - งานพัฒนาใช้ [Implementation Only](../../AGENTS.md#workflow--implementation-only) เมษาเป็นผู้ทดสอบ gameplay ตามเกณฑ์ที่อนุมัติ รายการใน backlog ระบุเกณฑ์ของแต่ละ task
 
+## Input และอุปกรณ์ · ปรับรอบสุดท้าย · 17 ธันวาคม 2026
+
+**IMPLEMENTED - PENDING MANUAL TEST** · Claude Code · `PlayerSystem` ฐาน `8bbc71c` · Blueprint และ Enhanced Input เท่านั้น ไม่แตะ C++ หรือ networking
+
+- V = Push to Talk: IMC_Gameplay และ IMC_Spirit ผูก V กับ IA_PushToTalk (mapping `PushToTalk`, "Push to Talk (hold)", Voice) C++ ScrubbyInput ส่ง Started/Completed/Canceled ไปที่ `SetPushToTalkActive` อยู่แล้ว BP_PlayerFoundation `On Push To Talk Changed` ตั้ง voice mode เป็น PushToTalk และยกเลิก self-mute เมื่อกด WBP_MatchHUD `RefreshMic` แสดงไมค์จางเมื่อโหมด PTT และไม่ได้กด และ bind `OnPushToTalkChanged`
+- Q: `On Drop All Pressed` บันทึกเวลา, IA_DropAll Completed แตะสั้นกว่า `ThrowHoldThreshold` (0.3) = ปล่อย, ค้าง = ขว้างตามกล้อง แรงจาก `MinThrowStrength` (500) ถึง `MaxThrowStrength` (1400 cm/s VelChange) ภายใน `ThrowChargeDuration` (1.0) ฟังก์ชันใหม่ `ApplyThrowImpulse` ข้ามถังขยะ Canceled ล้างสถานะอย่างเดียว
+- จับมือเดียว: TryOverlapGrab เพิ่ม Branch `bAllowTwoHandSameObject` (false) กันมือที่สองเข้าร่วมวัตถุเดิม GrabSync `bAllowSamePlayerTwoHandGrab` เป็น false อยู่แล้ว
+- ซูม: `ZoomMultiplier` 1.7
+- ไม้ถูพื้น: BP_Mop `UpdateHeldItemView` เพิ่ม MathExpression ยกมุมตามกล้อง (`MopLookUpStartPitch` -10, `MopLookUpFollow` 1, `MopLookUpMaxTilt` 115) ไม่แตะ BP_CobwebBroom
+- ข้อจำกัด: แรงขว้างทำงานเฉพาะฝั่งที่มี authority (single player / host) client ต้องมี server throw RPC จากโชต
+
 ## Input Mapping · ปุ่มควบคุมชุดใหม่ · 17 ธันวาคม 2026
 
 **IMPLEMENTED - PENDING MANUAL TEST** · Claude Code · `PlayerSystem` ฐาน merge `5abd6d0` (origin/main 96aa369 + 3500888) · Blueprint และ Enhanced Input เท่านั้น ไม่แตะ C++
