@@ -151,6 +151,7 @@ void UScrubbyPlayerPhysicsComponent::TickComponent(float DeltaTime, ELevelTick T
 void UScrubbyPlayerPhysicsComponent::ReinitializeUpperBodyPhysics()
 {
 	bHasInitializedPhysics = false;
+	LastSimulatingBodyCount = -1;
 	LastAppliedFlopAlpha = -1.0f;
 	InitializeUpperBodyPhysics();
 }
@@ -191,15 +192,16 @@ void UScrubbyPlayerPhysicsComponent::SetFullRagdollActive(bool bActive)
 	}
 
 	ReinitializeUpperBodyPhysics();
+	LastSimulatingBodyCount = -1;
 	LastAppliedFlopAlpha = -1.0f;
 
 	if (OwnerChar)
 	{
 		if (USkeletalMeshComponent* Mesh = OwnerChar->GetMesh())
 		{
-			static const FName Spine01Name(TEXT("spine_01"));
-			Mesh->SetAllBodiesBelowSimulatePhysics(Spine01Name, true, false);
-			Mesh->SetAllBodiesBelowPhysicsBlendWeight(Spine01Name, IdleUpperBodyPhysicsWeight, false, false);
+			const FName EffectiveSpineRoot = !SpineRootBoneName.IsNone() ? SpineRootBoneName : FName(TEXT("spine_01"));
+			Mesh->SetAllBodiesBelowSimulatePhysics(EffectiveSpineRoot, true, false);
+			Mesh->SetAllBodiesBelowPhysicsBlendWeight(EffectiveSpineRoot, IdleUpperBodyPhysicsWeight, false, false);
 		}
 	}
 
@@ -401,7 +403,11 @@ void UScrubbyPlayerPhysicsComponent::UpdateDynamicUpperBodyPhysics(ACharacter* O
 	}
 	ArmWeight = FMath::Clamp(ArmWeight, 0.0f, 1.0f);
 
-	const bool bUpperBodyDirty = (LastAppliedFlopAlpha < 0.0f)
+	const int32 SimBodyCount = CountSimulatingBones(Mesh);
+	const bool bSimCountChanged = (SimBodyCount != LastSimulatingBodyCount);
+
+	const bool bUpperBodyDirty = bSimCountChanged
+		|| (LastAppliedFlopAlpha < 0.0f)
 		|| !FMath::IsNearlyEqual(CurrentFlopAlpha, LastAppliedFlopAlpha, 0.005f)
 		|| !FMath::IsNearlyEqual(CurrentUpperBodyPhysicsWeight, LastAppliedUpperBodyWeight, 0.005f);
 
@@ -414,6 +420,9 @@ void UScrubbyPlayerPhysicsComponent::UpdateDynamicUpperBodyPhysics(ACharacter* O
 	{
 		return;
 	}
+
+	TSet<FName> ProcessedUpperBones;
+	TSet<FName> ProcessedArmBones;
 
 	auto ApplyBonePhysics = [&](const FName& BoneName, const FPhysicalAnimationData& Data, float BlendWeight)
 	{
@@ -436,6 +445,9 @@ void UScrubbyPlayerPhysicsComponent::UpdateDynamicUpperBodyPhysics(ACharacter* O
 		}
 	};
 
+	const FName EffectiveSpineRoot = !SpineRootBoneName.IsNone() ? SpineRootBoneName : FName(TEXT("spine_01"));
+	const int32 NumBones = Mesh->GetNumBones();
+
 	if (bUpperBodyDirty)
 	{
 		FPhysicalAnimationData SpineData;
@@ -456,12 +468,40 @@ void UScrubbyPlayerPhysicsComponent::UpdateDynamicUpperBodyPhysics(ACharacter* O
 		HeadData.MaxLinearForce = 0.0f;
 		HeadData.MaxAngularForce = 0.0f;
 
-		for (const FName& BoneName : UpperBodyDynamicBones)
+		// Drive ALL simulating non-arm bones below SpineRootBoneName (covers extra spine/neck/hat bones on MainCha__2_).
+		for (int32 BoneIdx = 0; BoneIdx < NumBones; ++BoneIdx)
 		{
-			const FPhysicalAnimationData& DataToApply = (BoneName == HeadBoneName) ? HeadData : SpineData;
-			ApplyBonePhysics(BoneName, DataToApply, CurrentUpperBodyPhysicsWeight);
+			const FName BoneName = Mesh->GetBoneName(BoneIdx);
+			if (BoneName.IsNone() || !Mesh->IsSimulatingPhysics(BoneName))
+			{
+				continue;
+			}
+
+			bool bUnusedIsLeft = false;
+			if (IsBoneInArmChain(Mesh, BoneName, bUnusedIsLeft))
+			{
+				continue;
+			}
+
+			if (BoneName == EffectiveSpineRoot || Mesh->BoneIsChildOf(BoneName, EffectiveSpineRoot) || UpperBodyDynamicBones.Contains(BoneName))
+			{
+				ProcessedUpperBones.Add(BoneName);
+				const FPhysicalAnimationData& DataToApply = (BoneName == HeadBoneName) ? HeadData : SpineData;
+				ApplyBonePhysics(BoneName, DataToApply, CurrentUpperBodyPhysicsWeight);
+			}
 		}
 
+		for (const FName& BoneName : UpperBodyDynamicBones)
+		{
+			if (!BoneName.IsNone() && !ProcessedUpperBones.Contains(BoneName))
+			{
+				ProcessedUpperBones.Add(BoneName);
+				const FPhysicalAnimationData& DataToApply = (BoneName == HeadBoneName) ? HeadData : SpineData;
+				ApplyBonePhysics(BoneName, DataToApply, CurrentUpperBodyPhysicsWeight);
+			}
+		}
+
+		LastSimulatingBodyCount = SimBodyCount;
 		LastAppliedFlopAlpha = CurrentFlopAlpha;
 		LastAppliedUpperBodyWeight = CurrentUpperBodyPhysicsWeight;
 	}
@@ -477,11 +517,34 @@ void UScrubbyPlayerPhysicsComponent::UpdateDynamicUpperBodyPhysics(ACharacter* O
 		ArmData.MaxLinearForce = 0.0f;
 		ArmData.MaxAngularForce = 0.0f;
 
+		for (int32 BoneIdx = 0; BoneIdx < NumBones; ++BoneIdx)
+		{
+			const FName BoneName = Mesh->GetBoneName(BoneIdx);
+			if (BoneName.IsNone() || !Mesh->IsSimulatingPhysics(BoneName))
+			{
+				continue;
+			}
+
+			bool bIsLeft = false;
+			if (IsBoneInArmChain(Mesh, BoneName, bIsLeft))
+			{
+				if ((bIsLeft && !bLeftHandActive) || (!bIsLeft && !bRightHandActive))
+				{
+					ProcessedArmBones.Add(BoneName);
+					ApplyBonePhysics(BoneName, ArmData, ArmWeight);
+				}
+			}
+		}
+
 		if (!bLeftHandActive)
 		{
 			for (const FName& BoneName : LeftArmDynamicBones)
 			{
-				ApplyBonePhysics(BoneName, ArmData, ArmWeight);
+				if (!BoneName.IsNone() && !ProcessedArmBones.Contains(BoneName))
+				{
+					ProcessedArmBones.Add(BoneName);
+					ApplyBonePhysics(BoneName, ArmData, ArmWeight);
+				}
 			}
 		}
 
@@ -489,23 +552,86 @@ void UScrubbyPlayerPhysicsComponent::UpdateDynamicUpperBodyPhysics(ACharacter* O
 		{
 			for (const FName& BoneName : RightArmDynamicBones)
 			{
-				ApplyBonePhysics(BoneName, ArmData, ArmWeight);
+				if (!BoneName.IsNone() && !ProcessedArmBones.Contains(BoneName))
+				{
+					ProcessedArmBones.Add(BoneName);
+					ApplyBonePhysics(BoneName, ArmData, ArmWeight);
+				}
 			}
 		}
 
+		LastSimulatingBodyCount = SimBodyCount;
 		LastAppliedArmWeight = ArmWeight;
 		bLastAppliedLeftHandActive = bLeftHandActive;
 		bLastAppliedRightHandActive = bRightHandActive;
 	}
 }
 
+bool UScrubbyPlayerPhysicsComponent::IsBoneInArmChain(const USkeletalMeshComponent* Mesh, const FName& BoneName, bool& OutIsLeftArm) const
+{
+	if (!Mesh || BoneName.IsNone())
+	{
+		return false;
+	}
+
+	if (LeftArmDynamicBones.Contains(BoneName))
+	{
+		OutIsLeftArm = true;
+		return true;
+	}
+	for (const FName& ArmRoot : LeftArmDynamicBones)
+	{
+		if (!ArmRoot.IsNone() && Mesh->BoneIsChildOf(BoneName, ArmRoot))
+		{
+			OutIsLeftArm = true;
+			return true;
+		}
+	}
+
+	if (RightArmDynamicBones.Contains(BoneName))
+	{
+		OutIsLeftArm = false;
+		return true;
+	}
+	for (const FName& ArmRoot : RightArmDynamicBones)
+	{
+		if (!ArmRoot.IsNone() && Mesh->BoneIsChildOf(BoneName, ArmRoot))
+		{
+			OutIsLeftArm = false;
+			return true;
+		}
+	}
+
+	return false;
+}
+
+int32 UScrubbyPlayerPhysicsComponent::CountSimulatingBones(const USkeletalMeshComponent* Mesh) const
+{
+	if (!Mesh)
+	{
+		return 0;
+	}
+
+	int32 Count = 0;
+	const int32 NumBones = Mesh->GetNumBones();
+	for (int32 BoneIdx = 0; BoneIdx < NumBones; ++BoneIdx)
+	{
+		const FName BoneName = Mesh->GetBoneName(BoneIdx);
+		if (!BoneName.IsNone() && Mesh->IsSimulatingPhysics(BoneName))
+		{
+			++Count;
+		}
+	}
+	return Count;
+}
+
 void UScrubbyPlayerPhysicsComponent::ApplySpikeDamping(USkeletalMeshComponent* Mesh) const
 {
-	for (const FName& BoneName : DampableUpperBodyBones)
+	auto DampBone = [&](const FName& BoneName)
 	{
 		if (BoneName.IsNone() || !Mesh->IsSimulatingPhysics(BoneName))
 		{
-			continue;
+			return;
 		}
 
 		const FVector LinVel = Mesh->GetPhysicsLinearVelocity(BoneName);
@@ -518,6 +644,27 @@ void UScrubbyPlayerPhysicsComponent::ApplySpikeDamping(USkeletalMeshComponent* M
 		if (AngVelDeg.SizeSquared() > FMath::Square(DampedMaxAngularSpeedDeg))
 		{
 			Mesh->SetPhysicsAngularVelocityInDegrees(AngVelDeg.GetSafeNormal() * DampedMaxAngularSpeedDeg, false, BoneName);
+		}
+	};
+
+	TSet<FName> DampedBones;
+	const FName EffectiveSpineRoot = !SpineRootBoneName.IsNone() ? SpineRootBoneName : FName(TEXT("spine_01"));
+	const int32 NumBones = Mesh->GetNumBones();
+	for (int32 BoneIdx = 0; BoneIdx < NumBones; ++BoneIdx)
+	{
+		const FName BoneName = Mesh->GetBoneName(BoneIdx);
+		if (!BoneName.IsNone() && (BoneName == EffectiveSpineRoot || Mesh->BoneIsChildOf(BoneName, EffectiveSpineRoot)))
+		{
+			DampedBones.Add(BoneName);
+			DampBone(BoneName);
+		}
+	}
+
+	for (const FName& BoneName : DampableUpperBodyBones)
+	{
+		if (!DampedBones.Contains(BoneName))
+		{
+			DampBone(BoneName);
 		}
 	}
 }
