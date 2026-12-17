@@ -85,6 +85,100 @@ Morph Targets ที่ import มา: `Mouth_Open`, `Mouth_Wide`, `Mouth_O`, `M
 - วัสดุและ texture ใหม่อยู่ที่ราก `MainCha/` เพราะชื่อ `Cha_Body`/`Cha_Eye` ซ้ำกับของเดิมใน `Texture/` ยังไม่ย้ายโฟลเดอร์
 - ค่า eye spring เป็นค่าตั้งต้น ยังไม่ได้รัน PIE ตาม Implementation Only
 - asset รุ่นเดิม `MainCha1`, `MainCha_Skeleton`, `MainCha_PhysicsAsset`, `Material/Body`, `Material/Eye` และ `Texture/*` ยังอยู่ครบและไม่มี asset อื่นอ้างแล้ว หากต้องการย้อนกลับ ให้ตั้ง `CharacterMesh0` เป็น `MainCha1` และ Target Skeleton ของ `ABP_PlayerGrabIK` กลับเป็น `SK_Mannequin` จะลบ asset รุ่นเดิมหลังเมษาอนุมัติเท่านั้น
+## Customize · ตัวละครใหม่และหน้า Customize · 15 ธันวาคม 2026
+
+**IMPLEMENTED - PENDING MANUAL TEST** · Claude Code · `Customize`
+
+- ตัวละคร: `/Game/ScrubbyBoo/Art/Characters/MainCha2/MainCha__2_` (ที่เมษาตั้งใน `BP_PlayerFoundation`) ใช้ทั้งในเกมและในพรีวิว `BP_CustomizePreview` (component `Character`, ไม่มี collision)
+- slot วัสดุจริง → หมวด: `Body`→Body, `Hat`→Hat, `Shirt`→Shirt, `Collar`→Collar, `Apron`→Apron, `Pan`→Pants, `Shoes`→Shoes (ไม่แตะ `Eye`, `Mouth`) จับคู่ด้วยชื่อ slot ใน `BFL_Customize.GetPartSlotName` ไม่ใช้เลข index
+- วัสดุทั้ง 7 ใน `MainCha2/` มี Vector Parameter `Color` (กลุ่ม Customize): เสื้อผ้าแทนค่าคงที่สีเดิมด้วย parameter ค่าเริ่มต้นเท่าเดิม ส่วน `Body` คูณ texture ผิวเดิมด้วย `Color` (ค่าเริ่มต้นขาว = หน้าตาเดิม) จึงคงลายและแสงเงาเดิม
+- `BFL_Customize.ApplyPartColor` ใช้ Create Dynamic Material Instance ต่อ slot ซึ่งคืน MID เดิมถ้ามีแล้ว จึงสร้างครั้งเดียวต่อ mesh และเปลี่ยนเฉพาะ slot นั้น
+- `WBP_Locker`: แยก `PendingColors` (สีที่กำลังเลือกทุกหมวด) กับ `CommittedColors` (ที่ยืนยันแล้ว) เปลี่ยนหมวดไม่รีเซ็ตสีอีก SELECT ยืนยันสีหมวดนั้น SAVE บันทึกทุกหมวดที่เห็นลง `BP_CustomizeSave` slot `ScrubbyBoo_Customize` แล้วใส่สีให้ตัวละครที่เล่นทันที
+- แท็บ: BODY (ใหม่) + HAT/SHIRT/APRON/PANTS/SHOES ใช้ไอคอน `Art/UI/MainMenu/Custom/T_UI_Customize_*` ขนาดจริงไม่ยืด ไอคอนเป็นสีกรมท่าตอน hover หรือเลือก ส่วน COLLAR ยังเป็นข้อความเพราะไม่มีไอคอน Collar การ์ดชิ้นงานใช้ภาพชิ้นเสื้อผ้าเดิมใน `Blueprints/Custom/` ส่วน Body ใช้ไอคอน Body การ์ดคงสัดส่วนด้วย ScaleBox
+- ตัวละครที่เล่น: `AC_CustomizeAppearance` เพิ่มเป็น component ใน `BP_PlayerFoundation` (ไม่แก้ graph) ตอน BeginPlay และเมื่อเปลี่ยน controller จะโหลด save แล้วใส่สี เฉพาะ pawn ที่ผู้เล่นเครื่องนี้ควบคุม ไม่มี replication
+- `WBP_Settings`: CLOSE ซ้ายล่าง RESET DEFAULT ขวาล่าง บรรทัดเดียวกัน ไม่แก้ logic
+- สำรองไฟล์ก่อนแก้ที่ `C:\Users\masap\GameLab-Backups\2026-12-15-Customize\`
+
+### Checklist ทดสอบด้วยตนเอง
+
+1. เปิด Settings: CLOSE มุมซ้ายล่าง RESET DEFAULT มุมขวาล่าง ลองย่อหน้าต่างแล้วปุ่มยังอยู่มุม
+2. เปิด `Lvl_Lobby` กดใช้ Locker ต้องเห็นตัวละคร MainCha__2_ ทางซ้าย แท็บ BODY ถูกเลือก
+3. เปลี่ยนสีเสื้อ แล้วไปกางเกง เปลี่ยนสี แล้วกลับเสื้อ สีเสื้อต้องยังอยู่ทั้งในพรีวิวและวงล้อ
+4. แท็บ BODY: สีผิวเปลี่ยน ตา ปาก เสื้อผ้าไม่เปลี่ยน ลายผิวเดิมยังเห็น
+5. hover แท็บ ไอคอนต้องเห็นชัดบนพื้นครีม แท็บที่เลือกค้างสีเหลือง
+6. กด SAVE ปิด Locker ตัวละครที่เล่นต้องเปลี่ยนสีตาม เปิด Locker ใหม่สีต้องกลับมา
+7. เข้าด่านเล่น ตัวละครต้องใช้สีที่ Save และ ragdoll/animation ปกติ
+
+## UI · หน้า Play / Host & Join ตามแบบอ้างอิง · 15 ธันวาคม 2026
+
+**IMPLEMENTED - PENDING MANUAL TEST** · Claude Code · `UI`
+
+- จัดหน้า Play ใหม่ตาม `UI_Ref_JoinRoom`: ลูกศร Back มุมซ้ายบน, PLAY, คอลัมน์ Host 35% และ Find Room 65%, ไอคอน Settings มุมขวาบน, เบลอพื้นหลัง (`Deco_Blur`)
+- Public/Private (`Btn_PrivacyPublic`, `Btn_PrivacyPrivate`) ส่งค่า `bIsPrivate` ที่ C++ รองรับอยู่แล้วให้ `CreateSession` ปุ่ม CREATE คือ `Btn_Host` เดิม และใช้ชื่อห้องจาก `EditableTextBox_Roomname` (ว่างใช้ `Scrubby Test` ตามเดิม)
+- รายการห้องสร้าง `WBP_RoomRow` ต่อผลลัพธ์จาก `OnSessionsFound` แสดงชื่อห้อง ผู้เล่น/สูงสุด และ JOIN ที่เรียก `JoinSessionByIndex` ห้องเต็มแสดงตัวเลขสีเหลืองและปุ่ม FULL ที่กดไม่ได้ ไม่มีห้องแสดงข้อความว่าง
+- `Btn_Find` เป็นไอคอนรีเฟรชวาดด้วย UMG, `Btn_Join` ใหญ่เดิมถูกซ่อนแต่ยังอยู่, Direct IP ใช้งานเหมือนเดิม
+- ไม่มีระบบชื่อผู้เล่นและ Room ID จึงไม่ได้เพิ่มช่อง NAME และคงช่อง Direct IP
+
+### Checklist ทดสอบด้วยตนเอง
+
+1. กด Play แล้วกดลูกศร Back ต้องกลับเมนู กดไอคอนเฟืองต้องเปิด Settings
+2. เลือก Private แล้วปล่อยเมาส์ ปุ่มต้องค้างสีเหลือง ตั้งชื่อห้องแล้วกด CREATE ต้องเข้า Lobby
+3. อีกเครื่องกดรีเฟรช ห้องต้องขึ้นเป็นแถว (ห้อง Private ไม่ควรขึ้น) กด JOIN ต้องเข้าห้อง ห้องเต็มต้องแสดง FULL
+4. ไม่มีห้องต้องแสดงข้อความว่าง และ Direct IP ยังเข้าได้
+
+## UI · แท็บ Settings ค้างสถานะและแถบ slider · 15 ธันวาคม 2026
+
+**IMPLEMENTED - PENDING MANUAL TEST** · Claude Code · `UI`
+
+- แท็บหมวดใน `WBP_Settings` ค้างสีเหลือง ใช้ `BP_OnTabChanged` และ `BP_OnSettingsRefreshed` ที่ C++ มีอยู่ อ่านหน้าเริ่มจาก `Switcher_Tabs` ฟังก์ชันใหม่ `ApplyTabStyles`
+- slider 14 ตัวอยู่ใน Overlay `Deco_SliderFill_*` พร้อม Progress Bar `Deco_Fill_*` ที่ไม่รับเมาส์ ส่วนที่เติมเป็นสีเหลือง `SyncSliderFills` ใช้ `GetNormalizedValue` และอัปเดตเมื่อค่าเปลี่ยนหรือรีเฟรช ไม่ใช้ Tick ค่าต่ำสุด สูงสุด step และการผูกของ C++ คงเดิม
+- ปุ่ม Host, Join (`WBP_MainMenu`) และ Close (`WBP_Settings`, `WBP_JobBoard`) เปลี่ยนจากพื้นเหลืองเป็นพื้นเข้มเหมือนปุ่มอื่น
+
+### Checklist ทดสอบด้วยตนเอง
+
+1. เปิด Settings แท็บ Display ต้องเป็นสีเหลือง คลิกแท็บอื่นแล้วเลื่อนเมาส์ออก แท็บใหม่ค้างเหลือง แท็บเดิมกลับเป็นสีเข้ม
+2. ลาก slider ทุกตัวทั้งสองทิศ ส่วนสีเหลืองต้องตามปุ่มเลื่อน ปิดแล้วเปิด Settings ใหม่ ค่าและสีต้องตรงกับค่าที่บันทึก
+3. กด Reset Default แล้วดูว่าแถบเหลืองเปลี่ยนตามค่าใหม่
+4. ชี้และกดปุ่ม Host, Join, Find, Close และ Reset Default ปุ่มต้องกลับเป็นสีเข้มหลังปล่อย
+
+## UI · ปุ่มเลือกด่านใน Job Board · 15 ธันวาคม 2026
+
+**IMPLEMENTED - PENDING MANUAL TEST** · Claude Code · `UI`
+
+- ปุ่มด่าน (`WBP_JobEntry.Btn_Select`) และปุ่มความยาก (`Btn_Diff_*`) ใช้ Normal/Hover/Pressed เดิม และค้างสีเหลืองเมื่อถูกเลือก
+- อ่านสถานะจาก `SelectedJobId` และ `SelectedDifficulty` ของ `ScrubbyLobbyGameState` ผ่าน `OnJobSelectionChanged` เดิม เพิ่ม `ApplySelectedStyle`, `NormalStyle` และ `SelectedStyle` เท่านั้น ไม่แก้ตรรกะการเลือก
+- ไม่มีแถบหรือ slider เลือกระดับ และไม่มีสถานะล็อกด่านในระบบเดิม จึงไม่ได้แก้
+
+### Checklist ทดสอบด้วยตนเอง
+
+1. ใน Lobby เปิด Job Board ชี้ปุ่มด่าน ปุ่มเป็นสีครีมและตัวอักษรเข้ม กดค้างเป็นสีเหลือง
+2. ปล่อยแล้วด่านที่เลือกค้างสีเหลือง เลือกด่านอื่น ปุ่มเดิมกลับเป็นสีเข้ม
+3. ทำแบบเดียวกันกับ Easy, Medium และ Hard แล้วปิดและเปิด Job Board ใหม่ สีต้องตรงกับที่เลือกไว้
+
+## UI · ปรับภาพลักษณ์ตามแบบอ้างอิง · 14 ธันวาคม 2026
+
+**IMPLEMENTED - PENDING MANUAL TEST** · Claude Code · `UI` ต่อจาก `a896ade` · รอบแรกแก้ Designer รอบที่สองแก้ layout และเพิ่ม graph เฉพาะ UI ใน `WBP_MainMenu` และ `WBP_MatchHUD`
+
+### แหล่งข้อมูลบน HUD
+
+- ความคืบหน้ารวม: `WeightedCompletedPercent` ผ่าน `UpdateCleaning` เดิม (เสร็จแล้ว) · รายประเภท: `GetStain/Cobweb/GarbageRemainingPercent` (เหลือ)
+- แถบงานปัจจุบัน: `GetCleaningProgress` ของเป้าหมายที่ตรงประเภทในระยะ `HeadCleanZone` ขณะ `IsCleaningActive`
+- ไอคอน: คราบ `Icon_Mop` · หยากไย่ `Icon_Broom` · ถือถุง, ถัง หรือขยะ `Icon_Garbage` โดยไม่มีแถบ
+- ชื่อด่าน: `DA_JobCatalog` เทียบกับชื่อแผนที่ ถ้าไม่พบใช้ `CLEANING TASKS` · ไมค์: `ScrubbyVoiceChatComponent`
+
+### Checklist ทดสอบด้วยตนเอง
+
+1. เปิด `/Game/ScrubbyBoo/Maps/Lvl_MainMenu` กด Play แล้ว Back, เปิด Settings จากทั้งสองหน้า และ Exit
+2. ลอง Host, Find, Join และ Direct IP ใช้งานได้เหมือนเดิม
+3. ใน `Lvl_Test_Cleaning` ดูชื่อด่าน แถบรวม และเปอร์เซ็นต์รายประเภทขณะทำความสะอาด
+4. ถือไม้ถูแล้วถูคราบ ไอคอนและแถบต้องขึ้นเฉพาะขณะถู ถือถุงขยะต้องขึ้นเฉพาะไอคอน วางแล้วต้องหาย
+5. พูดและปิดไมค์ ความสว่างของไอคอนไมค์ต้องเปลี่ยน ร่ายคาถาแล้วกล่องคำร่ายต้องไม่ทับไอคอนทำความสะอาด
+
+### ข้อจำกัด
+
+- `OnSessionsFound` เดิมแค่ Print รายการห้องจึงว่าง, Join ใช้ index 0 และช่องชื่อห้องยังไม่ถูกส่งให้ Host
+- ไม่มีข้อมูลชื่อผู้เล่น, Public/Private และ Room ID จึงไม่ได้เพิ่ม
+- `WBP_InteractionCrosshair` มีวงความคืบหน้ากลางจอของตัวเอง และ `Lvl_Test_Cleaning` อาจมี HUD ซ้อนสองชุด เพราะทั้ง `BP_PlayerFoundation` และ `BP_CleaningTaskManager` สร้าง `WBP_MatchHUD`
 
 ## PlayerSystem · ระยะจับ, จับช่วย และจุดถือด้านข้าง · 1 ธันวาคม 2026
 

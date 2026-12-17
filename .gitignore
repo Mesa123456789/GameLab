@@ -110,3 +110,9 @@ Plugins/**/Saved/*
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# VoiceCasting local Whisper models, temporary native build outputs & downloaded fonts
+Content/ScrubbyBoo/VoiceCasting/Models/*.bin
+Tools/WhisperBridge/build/
+Tools/WhisperBridge/whisper.cpp/
+Tools/Fonts/

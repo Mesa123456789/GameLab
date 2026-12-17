@@ -1,5 +1,6 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
+using System.IO;
 using UnrealBuildTool;
 
 public class ScrubbyBooGame : ModuleRules
@@ -15,25 +16,35 @@ public class ScrubbyBooGame : ModuleRules
 			"InputCore",
 			"EnhancedInput",
 			"AIModule",
+			"NavigationSystem",
 			"StateTreeModule",
 			"GameplayStateTreeModule",
 			"UMG",
 			"Slate",
+			"SlateCore",
 			"NetCore",
 			"OnlineSubsystem",
-			"OnlineSubsystemUtils"
+			"OnlineSubsystemUtils",
+			"DeveloperSettings"
 		});
 
-		PrivateDependencyModuleNames.AddRange(new string[] { });
+		PrivateDependencyModuleNames.AddRange(new string[] {
+			"AudioCaptureCore",
+			"SignalProcessing",
+			"GameplayTags"
+		});
+
+		if (Target.Platform == UnrealTargetPlatform.Win64)
+		{
+			string VoiceCastingDllDir = Path.GetFullPath(Path.Combine(ModuleDirectory, "../../Binaries/Win64/VoiceCasting"));
+			if (Directory.Exists(VoiceCastingDllDir))
+			{
+				RuntimeDependencies.Add(Path.Combine(VoiceCastingDllDir, "*.dll"), StagedFileType.NonUFS);
+			}
+		}
 
 		PublicIncludePaths.AddRange(new string[] {
-			"ScrubbyBooGame",
-			"ScrubbyBooGame/Variant_Horror",
-			"ScrubbyBooGame/Variant_Horror/UI",
-			"ScrubbyBooGame/Variant_Shooter",
-			"ScrubbyBooGame/Variant_Shooter/AI",
-			"ScrubbyBooGame/Variant_Shooter/UI",
-			"ScrubbyBooGame/Variant_Shooter/Weapons"
+			"ScrubbyBooGame"
 		});
 
 		// Uncomment if you are using Slate UI

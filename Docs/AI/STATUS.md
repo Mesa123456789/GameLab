@@ -1,6 +1,7 @@
 # สถานะงาน AI
 
 อัปเดต 1 ธันวาคม 2026 · คืน Physical Animation แบบ floppy และ locomotion ของ MainCha2 บน `PlayerSystem` · **IMPLEMENTED - PENDING MANUAL TEST**
+อัปเดต 14 ธันวาคม 2026 · ปรับภาพลักษณ์ UI บน `UI` · **IMPLEMENTED - PENDING MANUAL TEST**
 
 | ผู้รับผิดชอบ | งาน | สถานะ |
 | --- | --- | --- |
@@ -8,7 +9,37 @@
 | Claude Code | Cleaning Tools, Targets และ Progress | ใช้ Blueprint เครื่องมือและเป้าหมายเดิมใน `CleaningSystem` |
 | โชต | การพัฒนา C++ และระบบในความรับผิดชอบของโชต | ขอบเขตเจ้าของเดิม |
 | เมษา | ทดสอบ gameplay | ใช้ `/Game/ScrubbyBoo/Maps/Lvl_Test_Cleaning` |
-| UI | งาน UI ทุกส่วน | พักไว้ |
+| Claude Code | ปรับภาพลักษณ์ UI ใน `WBP_*` เดิม | รอเมษาทดสอบบน `UI` |
+
+## Customize · ตัวละครใหม่และหน้า Customize · 15 ธันวาคม 2026
+
+**IMPLEMENTED - PENDING MANUAL TEST** · Claude Code · branch `Customize` (แตกจาก `UI` ที่ `6066de5`) · ยังไม่ commit และไม่ push · `WBP_Locker`, `WBP_Settings`, `BP_CustomizePreview`, `BFL_Customize`, `AC_CustomizeAppearance`, `BP_PlayerFoundation` Compile 0 error 0 warning และ Save แล้ว · ไม่รัน PIE
+
+- รอบ 2 (คำสั่งเมษา 15 ธ.ค. 14:57 น.): ใช้ `MainCha__2_` ที่เมษา import และตั้งใน `BP_PlayerFoundation` แล้วเป็นทั้งตัวละครที่เล่นและตัวพรีวิว ไม่แตะ Skeleton, Physics Asset, ABP, scale หรือ graph ของ Player
+- เพิ่มหมวด Body, แก้สีรีเซ็ตเมื่อเปลี่ยนหมวด, ใช้ไอคอนหมวดของเมษา, Settings ย้าย Reset Default ไปมุมขวาล่าง และสีที่ Save ส่งไปตัวละครที่เล่นด้วย `AC_CustomizeAppearance`
+- `MainCha3` (Static Mesh รอบแรก) ไม่ได้ใช้แล้ว ยังไม่ลบ รอเมษาตัดสิน
+- [วิธีทดสอบ](TASKS.md#customize--ตัวละครใหม่และหน้า-customize--15-ธันวาคม-2026)
+
+## UI · หน้า Play / Host & Join ตามแบบอ้างอิง · 15 ธันวาคม 2026
+
+**IMPLEMENTED - PENDING MANUAL TEST** · Claude Code · branch `UI` · ยังไม่ commit และไม่ push · `WBP_MainMenu` และ `WBP_RoomRow` (ใหม่) Compile 0 error และ Save แล้ว · ไม่รัน PIE · [วิธีทดสอบ](TASKS.md#ui--หน้า-play--host--join-ตามแบบอ้างอิง--15-ธันวาคม-2026)
+
+## UI · แท็บ Settings ค้างสถานะและแถบ slider · 15 ธันวาคม 2026
+
+**IMPLEMENTED - PENDING MANUAL TEST** · Claude Code · branch `UI` · ยังไม่ commit และไม่ push · `WBP_Settings`, `WBP_MainMenu` และ `WBP_JobBoard` Compile 0 error และ Save แล้ว · ไม่รัน PIE · [วิธีทดสอบ](TASKS.md#ui--แท็บ-settings-ค้างสถานะและแถบ-slider--15-ธันวาคม-2026)
+
+## UI · ปุ่มเลือกด่านใน Job Board · 15 ธันวาคม 2026
+
+**IMPLEMENTED - PENDING MANUAL TEST** · Claude Code · branch `UI` · ยังไม่ commit และไม่ push · `WBP_JobEntry` และ `WBP_JobBoard` Compile 0 error และ Save แล้ว · ไม่รัน PIE · [วิธีทดสอบ](TASKS.md#ui--ปุ่มเลือกด่านใน-job-board--15-ธันวาคม-2026)
+
+## UI · ปรับภาพลักษณ์ตามแบบอ้างอิง · 14 ธันวาคม 2026
+
+**IMPLEMENTED - PENDING MANUAL TEST** · Claude Code · branch `UI` ฐาน `0168373` (fast-forward จาก `2a8f550`) · commit asset ที่ import `a896ade` · งานปรับ widget ยังไม่ commit และยังไม่ push · Compile 48 Blueprint ใต้ `/Game/ScrubbyBoo` ผ่าน (0 failed) ผ่าน Unreal MCP พอร์ต 3000 · ไม่รัน PIE
+
+- ปรับ 13 widget ใน `/Game/ScrubbyBoo/UI/` เฉพาะ Designer ส่วน `WBP_LobbyHUD` มีเพียง `WBP_Crosshair` จึงได้รูปแบบใหม่ผ่าน widget นั้น Event Graph ทั้ง 14 widget ตรงกับก่อนแก้ widget เดิมครบทุกตัว widget ตกแต่งที่เพิ่มใช้ชื่อขึ้นต้น `Deco_`
+- ใช้ Baloo 2 กับข้อความอังกฤษ และคง `Font_ScrubbyBoo_Multilingual` กับคำร่าย ช่องชื่อห้อง ภาษา และอุปกรณ์ไมค์ เพราะ Baloo 2 ไม่มีอักษรไทยและญี่ปุ่น
+- **รอบที่สอง (แก้ให้ตรงแบบอ้างอิง):** `WBP_MainMenu` มีหน้า Main Menu (Play, Settings, Exit) และหน้า Host/Join ใน `Switcher_Pages` ส่วน `WBP_MatchHUD` จัดตำแหน่งใหม่ เพิ่มไมค์ เปอร์เซ็นต์ราย Stain/Cobweb/Garbage และไอคอนกับแถบงานที่กำลังทำ เพิ่ม graph เฉพาะ UI ที่ขับด้วย event ไม่มี Tick, timer หรือ binding ต่อเฟรม graph เดิมอยู่ครบ ยกเว้นสองเส้นใน `UpdateCleaning` ที่แก้หน่วย 0–100 เป็น 0–1 และปัดเปอร์เซ็นต์ลง Compile 47 Blueprint ไม่พบ error ไม่รัน PIE ยังไม่ commit และไม่ push
+- [วิธีทดสอบและข้อจำกัด](TASKS.md#ui--ปรับภาพลักษณ์ตามแบบอ้างอิง--14-ธันวาคม-2026)
 
 ## MainCha2 · คืน Physical Animation แบบ floppy เดิม · 1 ธันวาคม 2026
 
